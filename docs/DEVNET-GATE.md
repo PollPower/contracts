@@ -1,0 +1,20 @@
+# Devnet gate (before any redeploy)
+
+Every entry must pass on a devnet pass (`tooling/devnet/stack.mjs`, real node,
+indexer and proof server) with the exact builds that will be deployed, before
+any Preprod redeploy. The in-memory harness (`npm test`) cannot prove these:
+it does not balance transactions, price blocks or prove.
+
+Record each result (pass record under `docs/devnet-passes/`, plus the tx hash
+or the refusal) next to the entry on the day.
+
+| # | Test | Pass condition | Why devnet |
+|---|---|---|---|
+| DG-1 | **redeem with no EBT supplied by the caller** | Refused: the transaction does not balance (the EBT `receiveUnshielded(amount)` input is not covered); no ledger change, `_totalSupply` and `_totalRedeemed` unchanged. | The harness only shows the call's effects (an unshielded input of `amount`, no outputs; `tests/contract/redeem-burn.test.mjs` RB-1-1); balancing is enforced by the ledger. |
+| DG-1b | **redeem with exactly `amount` EBT from the caller's wallet** | Succeeds. The caller's EBT balance drops by `amount`; the EBT contract's own unshielded EBT balance rises by `amount` (locked: no circuit sends EBT out) and equals `_totalRedeemed` over all redemptions; `_totalSupply` drops by `amount`. | As DG-1. |
+| DG-2 | **settle with the live registry read** (`TariffRegistry.settleView`, cross-contract) | Lands; the transaction carries both proofs. Proof-server peak for settle stays under the 15 GiB cap (measure with `tooling/proving/measure-proof-peaks.mjs`; was ~10.2 GiB). Recorded TariffPath = the chip's schedule and class, the registry's epoch, the mirrored rate. | Cross-contract proving and block weight are only real on chain. |
+| DG-3 | **settle with a lane mirror one change behind** | Refused `LANE_MIRROR_STALE`; after re-mirroring the change (and a class retune if the lane total moved), the next settle lands. | End-to-end path with real proofs and the registry's live `_laneLastSeq`. |
+| DG-4 | **settle leaving out a live lane** | Refused `LANE_TOTAL_MISMATCH`. | As DG-3. |
+| DG-5 | **Stamps fixed before proving** (retuneClass, redeem, manualReissue `executedAt`) on a busy host | Each lands when included within `TIME_SKEW` (3600 s) of its stamp. | Real proving time (5 to 15+ min). |
+| DG-6 | **Ceremony deploys and finalize** | The ceremony TariffRegistry deploy includes `settleView` and fits one transaction (~38% of block bytesWritten, under the 60% ceiling); EBT ceremony deploy fits; `checkFinalized` passes for all four contracts against the deployed builds. | Deploy weight is only real on chain. |
+| DG-7 | **Council KES rate, then a KES redemption** | Before `setKesRedemptionRate`: `KES_RATE_NOT_SET`. After a 2-of-3 approval and the call: the redemption is priced at the rate (`RedemptionEntry.kesRate`). | Council approvals and the escrow attestation from the real services. |

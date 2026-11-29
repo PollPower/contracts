@@ -62,6 +62,32 @@ export function assertMirrorsCurrent(/** @type {any} */ L, /** @type {any} */ R,
   }
 }
 
+/** settle's SCHEDULE_NOT_LIVE, from the registry (as TariffRegistry.settleView computes it). */
+export function assertScheduleLive(/** @type {any} */ R, /** @type {Uint8Array} */ scheduleId, /** @type {bigint} */ epoch) {
+  const rec = R._registeredSchedules.member(scheduleId) ? R._registeredSchedules.lookup(scheduleId) : null;
+  const live = rec && toBig(rec.effectiveEpoch) <= epoch && (toBig(rec.retiredEpoch) === 0n || toBig(rec.retiredEpoch) > epoch);
+  if (!live) throw new Error('SCHEDULE_NOT_LIVE (registry): the schedule is not live at the registry epoch; retry later');
+}
+
+/**
+ * settle's LANE_MIRROR_STALE and LANE_TOTAL_MISMATCH, from the registry
+ * (ultrareview #4/#5): each chosen lane's mirror is at the lane's last change,
+ * and the chosen lanes are all of the schedule's live lanes.
+ */
+export function assertLanesCurrent(/** @type {any} */ L, /** @type {any} */ R, /** @type {Uint8Array} */ scheduleId, /** @type {any[]} */ lanes, /** @type {bigint} */ laneTotal, /** @type {bigint} */ epoch) {
+  for (const [k, m] of L._registeredLanesMirror) {
+    if (!lanes.some((r) => r === m.record)) continue;
+    const last = R._laneLastSeq.member(k) ? toBig(R._laneLastSeq.lookup(k)) : 0n;
+    if (toBig(m.writeActionSeq) !== last) throw new Error('LANE_MIRROR_STALE: a lane changed in the registry since it was mirrored; re-mirror it and retry');
+  }
+  let total = 0n;
+  if (R._scheduleLaneTotals.member(scheduleId)) {
+    const t = R._scheduleLaneTotals.lookup(scheduleId);
+    total = toBig(t.liveBps) + (toBig(t.pendingBps) !== 0n && toBig(t.pendingEpoch) <= epoch ? toBig(t.pendingBps) : 0n);
+  }
+  if (total !== laneTotal) throw new Error(`LANE_TOTAL_MISMATCH: the schedule has ${total} bps of live lanes, the mirror ${laneTotal}; mirror the lanes (and retune the class) and retry`);
+}
+
 /** The live statutory lanes of `scheduleId` at `epoch` (as settleCheckSlot requires). */
 export function liveLanes(/** @type {any} */ ledger, /** @type {Uint8Array} */ scheduleId, /** @type {bigint} */ epoch) {
   const out = [];
@@ -90,27 +116,36 @@ export const hatSigOf = (/** @type {any} */ s) => ({ announcement: { x: toBig(s.
  *   re-mirrored, so a retune or lane change never settles at the old split.
  * @param {any} p.fields      { sessionID, amount, producerKey, producerAddr:{bytes}, meterKeyHash, chipHwId, chipSessionUwh, chipUptimeMs, chipNonce }
  * @param {any} p.chip        { chipPubkey, chipSigR, chipSigS, hatSig }
- * @param {Uint8Array} p.scheduleId
- * @param {Uint8Array} p.classPath
- * @param {bigint} p.epoch
- * @param {bigint} p.fiatValueAtMint
+ * @param {bigint} [p.epoch]  the registry's current epoch; taken from p.registryLedger when given
  * @param {bigint} p.currentTime
  * @returns {any[]} settle's arguments in order
+ *
+ * Ultrareview #6(a)/#7 (2026-11-29): settle takes no tariff input. The schedule
+ * and class are the chip's council binding (EBT _chips), the epoch is the
+ * registry's current one and fiatValueAtMint the class's mirrored rate; the
+ * plan reads the same values to choose the lanes and slices.
  */
 export function planSettleArgs(p) {
   const L = p.ledger;
+  if (!L._chips.member(p.chip.chipPubkey)) throw new Error('CHIP_NOT_REGISTERED: refusing before submit');
+  const chipRec = L._chips.lookup(p.chip.chipPubkey);
+  const scheduleId = chipRec.scheduleId;
+  const classPath = chipRec.classPath;
+  const epoch = p.registryLedger ? toBig(p.registryLedger._currentEpoch) : p.epoch;
+  if (epoch === undefined) throw new Error('planSettleArgs: pass registryLedger (or epoch)');
   if (p.registryLedger && toBig(p.registryLedger._actionSeq) > toBig(L._registryActionLogCountMirror)) {
     throw new Error(`REGISTRY_AHEAD_OF_MIRROR: the TariffRegistry has ${p.registryLedger._actionSeq} entries, EBT synced ${L._registryActionLogCountMirror}; `
       + 'call syncRegistryRoot and re-mirror the changed items before settling');
   }
-  if (p.registryLedger) assertMirrorsCurrent(L, p.registryLedger, p.scheduleId, p.classPath);
-  if (!L._scheduleLiveMirror.member(p.scheduleId) || L._scheduleLiveMirror.lookup(p.scheduleId) !== true) throw new Error('SCHEDULE_NOT_LIVE (mirror): refusing before submit');
-  const ck = classKeyOf(p.scheduleId, p.classPath);
-  if (!L._classSplitMirror.member(ck)) throw new Error('CLASS_NOT_LIVE (mirror): refusing before submit');
+  if (p.registryLedger) assertMirrorsCurrent(L, p.registryLedger, scheduleId, classPath);
+  if (p.registryLedger) assertScheduleLive(p.registryLedger, scheduleId, epoch);
+  const ck = classKeyOf(scheduleId, classPath);
+  if (!L._classSplitMirror.member(ck) || !L._classRateMirror.member(ck)) throw new Error('CLASS_NOT_LIVE (mirror): refusing before submit');
   const cls = L._classSplitMirror.lookup(ck);
-  const lanes = liveLanes(L, p.scheduleId, p.epoch);
+  const lanes = liveLanes(L, scheduleId, epoch);
   const laneTotal = lanes.reduce((a, r) => a + toBig(r.bpsShare), 0n);
   if (laneTotal !== toBig(cls.statutoryTotalBps)) throw new Error(`LANE_SUM_MISMATCH (mirror): live lanes ${laneTotal} bps != class statutory ${cls.statutoryTotalBps}`);
+  if (p.registryLedger) assertLanesCurrent(L, p.registryLedger, scheduleId, lanes, laneTotal, epoch);
   const ld = toBig(cls.ldShareBps), ops = toBig(cls.opsShareBps), dao = toBig(cls.daoShareBps);
   const producer = 10000n - ld - ops - dao - laneTotal;
   if (producer < 0n) throw new Error('class shares exceed 10000 bps');
@@ -122,7 +157,6 @@ export function planSettleArgs(p) {
     f.sessionID, amount, f.producerKey, f.producerAddr, f.meterKeyHash,
     f.chipHwId, toBig(f.chipSessionUwh), toBig(f.chipUptimeMs), toBig(f.chipNonce),
     p.chip.chipPubkey, p.chip.chipSigR, p.chip.chipSigS, hatSigOf(p.chip.hatSig),
-    p.scheduleId, p.classPath, p.epoch, p.fiatValueAtMint,
     [0, 1, 2, 3].map((i) => slot(i)?.leviedBy ?? ZERO),
     [0, 1, 2, 3].map((i) => (slot(i) ? toBig(slot(i).laneKindByte) : 0n)),
     [0, 1, 2, 3].map((i) => laneAmts[i] ?? 0n),

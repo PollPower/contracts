@@ -93,8 +93,18 @@ struct ActionLogAnchor {
   root:  Bytes<32>,
   count: Uint<64>,
 }
+// Ultrareview #6(a)/#7/#4/#5 (Garrett 2026-11-29): settle reads the registry's
+// current epoch, the schedule's liveness, its lane total and each lane's last
+// change live, in one witness-free call (TariffRegistry.settleView).
+struct SettleView {
+  epoch:        Uint<64>,
+  scheduleLive: Boolean,
+  laneTotalBps: Uint<32>,
+  seq0: Uint<64>, seq1: Uint<64>, seq2: Uint<64>, seq3: Uint<64>,
+}
 contract TariffRegistryAnchor {
   circuit actionLogAnchor(): ActionLogAnchor;
+  circuit settleView(scheduleId: Bytes<32>, k0: Bytes<32>, k1: Bytes<32>, k2: Bytes<32>, k3: Bytes<32>): SettleView;
 }
 
 
@@ -104,12 +114,10 @@ contract TariffRegistryAnchor {
 // on the offline harness so tests can run; none of them resolves a CAL-n value.
 // =============================================================================
 
-// CAL-vNext-M1 — mirror stale tolerance (registry-event-count window) for the
-// LANE_MIRROR_STALE guard (design §3.3). Design DRAFT is 4; the literal below is
-// a NON-AUTHORITATIVE compilable scaffold (64) — like the registry's
-// CAL-13.2-D=24, this is NOT a resolution of CAL-vNext-M1.
-// TODO(calibration): CAL-vNext-M1 — Garrett + supervising session.
-pure circuit CAL_MIRROR_STALE_TOLERANCE(): Uint<64> { return 64 as Uint<64>; }
+// CAL-vNext-M1 (mirror stale tolerance) is gone (ultrareview #4, Garrett
+// 2026-11-29): settle requires each lane's mirror to be at the lane's own last
+// registry change exactly (TariffRegistry.settleView), not within a window of
+// the registry-wide head.
 
 // CAL-vNext-M2 — escrow-attestation stale tolerance (seconds) for the
 // ESCROW_ATTESTATION_STALE guard in redeem (design §6.2 step 5). Scaffold.
@@ -199,6 +207,10 @@ struct ChipRecord {
   producerKey:  Bytes<32>,
   producerAddr: Bytes<32>,
   active:       Boolean,
+  // Ultrareview #6(a): the tariff this chip settles under, bound by the council
+  // at registration (settle takes no schedule / class input).
+  scheduleId:   Bytes<32>,
+  classPath:    Bytes<32>,
 }
 
 struct TariffPath {
@@ -343,6 +355,9 @@ export ledger _livingDividendAddress: Maybe<ContractAddress>;
 export ledger _registeredLanesMirror:        Map<Bytes<32>, MirroredLaneRecord>;
 // WI16-E-1: the whole class split is mirrored; settle must use it.
 export ledger _classSplitMirror: Map<Bytes<32>, SplitShares>;
+// Ultrareview #6(a): classKey -> the class's rateFiatPerKwh from the same
+// retune event; settle's fiatValueAtMint.
+export ledger _classRateMirror: Map<Bytes<32>, Uint<64>>;
 // WI16-E-2: last applied registry actionSeq per mirrored item.
 export ledger _mirrorSeq: Map<Bytes<32>, Uint<64>>;
 export ledger _scheduleLiveMirror:           Map<Bytes<32>, Boolean>;
@@ -899,6 +914,7 @@ export circuit mirrorClassStatutoryTotal(
   const cKey = classKey(scheduleId, classPath);
   advanceMirror(cKey, proof.actionSeq);
   _classSplitMirror.insert(disclose(cKey), disclose(split));
+  _classRateMirror.insert(disclose(cKey), disclose(rateFiatPerKwh));
 }
 
 // =============================================================================
@@ -924,11 +940,9 @@ export circuit settle(
   chipSigS:     Bytes<32>,
   hatSig:       JubjubSchnorrSignature,
 
-  // Tariff-path binding (per-coin metadata; I-14-E).
-  scheduleId:      Bytes<32>,
-  classPath:       Bytes<32>,
-  epoch:           Uint<64>,
-  fiatValueAtMint: Uint<64>,
+  // Tariff path (I-14-E): NOT an input (ultrareview #6(a)/#7): the schedule and
+  // class come from the chip's council binding, the epoch from the registry,
+  // fiatValueAtMint from the class's mirrored rate.
 
   // Lane request — the keeper's claimed live statutory lanes (width 4).
   leviedBys:     Vector<4, Bytes<32>>,
@@ -990,12 +1004,10 @@ export circuit settle(
   assert(!_usedChipNonces.member(nonceKey), "CHIP_NONCE_REPLAYED");
   _usedChipNonces.insert(nonceKey);
 
-  // 4. MIRROR FRESHNESS PRECHECK — head tracker for §3.3.
-  const headSeq = _registryActionLogHeadSeqMirror;
-
-  // 5. SCHEDULE LIVENESS — I-14-B.
-  assert(_scheduleLiveMirror.member(disclose(scheduleId)), "SCHEDULE_NOT_LIVE");
-  assert(_scheduleLiveMirror.lookup(disclose(scheduleId)) == true, "SCHEDULE_NOT_LIVE");
+  // 4/5. TARIFF FROM THE CHIP (ultrareview #6(a)); schedule liveness is read
+  // live from the registry below (step 8b).
+  const scheduleId = chip.scheduleId;
+  const classPath = chip.classPath;
 
   // 6. CLASS STATUTORY TOTAL — mirror lookup for I-14-K.
   const cKey = classKey(scheduleId, classPath);
@@ -1007,9 +1019,11 @@ export circuit settle(
   assert(disclose(ldBps) == classSplit.ldShareBps && disclose(opsBps) == classSplit.opsShareBps
          && disclose(daoBps) == classSplit.daoShareBps, "SPLIT_OFF_CLASS");
 
-  // 7. FIAT SANITY BAND — CAL-2 (scaffold).
-  assert(disclose(fiatValueAtMint) >= CAL_2_FIAT_FLOOR(), "FIAT_VALUE_OUT_OF_BAND");
-  assert(disclose(fiatValueAtMint) <= CAL_2_FIAT_CEIL(), "FIAT_VALUE_OUT_OF_BAND");
+  // 7. RATE (ultrareview #6(a)): the class's mirrored rate; CAL-2 band kept.
+  assert(_classRateMirror.member(disclose(cKey)), "CLASS_NOT_LIVE");
+  const fiatValueAtMint = _classRateMirror.lookup(disclose(cKey));
+  assert(fiatValueAtMint >= CAL_2_FIAT_FLOOR(), "FIAT_VALUE_OUT_OF_BAND");
+  assert(fiatValueAtMint <= CAL_2_FIAT_CEIL(), "FIAT_VALUE_OUT_OF_BAND");
 
   // 8. LANE RESOLUTION (mirror read; per-slot bookkeeping).
   const dLeviedBys = disclose(leviedBys);
@@ -1042,6 +1056,16 @@ export circuit settle(
   const pop2 = m2.record.scheduleId != zid;
   const pop3 = m3.record.scheduleId != zid;
 
+  // 8b. LIVE REGISTRY READ (ultrareview #7/#4/#5): the current epoch, schedule
+  // liveness at it, the schedule's live lane total, and each lane's last change.
+  const view = _registry.settleView(scheduleId, disclose(key0), disclose(key1), disclose(key2), disclose(key3));
+  const epoch = view.epoch;
+  assert(view.scheduleLive, "SCHEDULE_NOT_LIVE");
+  assert(!pop0 || m0.writeActionSeq == view.seq0, "LANE_MIRROR_STALE");
+  assert(!pop1 || m1.writeActionSeq == view.seq1, "LANE_MIRROR_STALE");
+  assert(!pop2 || m2.writeActionSeq == view.seq2, "LANE_MIRROR_STALE");
+  assert(!pop3 || m3.writeActionSeq == view.seq3, "LANE_MIRROR_STALE");
+
   // 9. DEDUP — I-14-J (LANE_DUP_KEY). Two populated slots sharing a laneKey are
   // the same lane enumerated twice.
   assert(!(pop0 && pop1 && disclose(key0) == disclose(key1)), "LANE_DUP_KEY");
@@ -1052,10 +1076,10 @@ export circuit settle(
   assert(!(pop2 && pop3 && disclose(key2) == disclose(key3)), "LANE_DUP_KEY");
 
   // 10. PER-SLOT FRESHNESS + LIVENESS + REMIT GUARD (I-14-D) — populated only.
-  if (pop0) { settleCheckSlot(m0, epoch, headSeq); }
-  if (pop1) { settleCheckSlot(m1, epoch, headSeq); }
-  if (pop2) { settleCheckSlot(m2, epoch, headSeq); }
-  if (pop3) { settleCheckSlot(m3, epoch, headSeq); }
+  if (pop0) { settleCheckSlot(m0, epoch); }
+  if (pop1) { settleCheckSlot(m1, epoch); }
+  if (pop2) { settleCheckSlot(m2, epoch); }
+  if (pop3) { settleCheckSlot(m3, epoch); }
 
   // 11. STATUTORY SUM + OVERFLOW — I-14-K (LANE_SUM_MISMATCH) / I-14-I.
   const s0 = pop0 ? (m0.record.bpsShare as Field) : 0 as Field;
@@ -1081,6 +1105,9 @@ export circuit settle(
     assert(statutorySum >= statTotal32, "SCHEDULE_LANE_OVERFLOW");
   }
   assert(statutorySum == statTotal32, "LANE_SUM_MISMATCH");
+  // Ultrareview #5: the enumerated lanes are ALL the schedule's live lanes (a
+  // lane registered after the class's last retune cannot be left out).
+  assert(statutorySum == view.laneTotalBps, "LANE_TOTAL_MISMATCH");
 
   // 12. WHOLE-CLASS 10000 bps — I-14-C.
   const wholeF = (operatorMarginBps as Field) + (opsBps as Field)
@@ -1183,11 +1210,8 @@ circuit accrueOffchainRemit(key: Bytes<32>, amt: Uint<128>): [] {
 // Per-slot settle checks: freshness (§3.3), liveness (four-part parts 2/3),
 // on-chain-remit address guard (I-14-D). Parent-schedule liveness (part 4) is
 // checked once at settle step 5; populated-slot (part 1) is the caller's guard.
-circuit settleCheckSlot(m: MirroredLaneRecord, epoch: Uint<64>, headSeq: Uint<64>): [] {
-  // §3.3 freshness: writeActionSeq + tolerance >= headSeq.
-  assert((disclose(m.writeActionSeq) + CAL_MIRROR_STALE_TOLERANCE()) as Uint<64>
-           >= disclose(headSeq),
-         "LANE_MIRROR_STALE");
+circuit settleCheckSlot(m: MirroredLaneRecord, epoch: Uint<64>): [] {
+  // Freshness: exact, per lane (ultrareview #4), checked in settle step 8b.
   // liveness part 2: not retired at (or before) this epoch.
   assert(m.record.retiredEpoch == 0 as Uint<64>
            || m.record.retiredEpoch > disclose(epoch),

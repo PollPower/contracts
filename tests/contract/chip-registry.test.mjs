@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildExists, b32 } from '../parity/harness.mjs';
-import { settleWorld, T0 } from './settle-world.mjs';
+import { settleWorld, T0, CLASS } from './settle-world.mjs';
 import { newChipKey, chipHwId } from './hat-signer.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
@@ -24,14 +24,17 @@ test('CR-1 (negative): a chip that is not registered on chain cannot back a sett
 test('CR-2 (negative): registering a chip needs 2-of-3 council approval of exactly that binding', { skip }, async () => {
   const w = await settleWorld();
   const chip = newChipKey();
-  const args = [chip.pk, chipHwId(chip), w.keys.chip ? b32(0x65) : b32(0x65), b32(0x63), { bytes: b32(0x64) }, T0 + 100n];
+  const args = [chip.pk, chipHwId(chip), w.keys.chip ? b32(0x65) : b32(0x65), b32(0x63), { bytes: b32(0x64) }, w.scheduleId, CLASS, T0 + 100n];
   await assert.rejects(w.ebt.call('registerChip', ...args), /Council has not approved/, 'no approval');
   const h = w.ebtMod.pureCircuits.councilChipHash(w.ebt.addressBytes, 1n, ...args);
   await w.approve(h, [0]);
   await assert.rejects(w.ebt.call('registerChip', ...args), /Council has not approved/, 'one approval');
   await w.approve(h, [1]);
-  await assert.rejects(w.ebt.call('registerChip', chip.pk, chipHwId(chip), b32(0x65), b32(0x63), { bytes: b32(0x99) }, T0 + 100n),
+  await assert.rejects(w.ebt.call('registerChip', chip.pk, chipHwId(chip), b32(0x65), b32(0x63), { bytes: b32(0x99) }, w.scheduleId, CLASS, T0 + 100n),
     /Council has not approved/, 'payout swapped');
+  // Ultrareview #6(a): the approval also binds the schedule and class.
+  await assert.rejects(w.ebt.call('registerChip', chip.pk, chipHwId(chip), b32(0x65), b32(0x63), { bytes: b32(0x64) }, w.scheduleId, b32(0xc2), T0 + 100n),
+    /Council has not approved/, 'class swapped');
   await w.ebt.call('registerChip', ...args);
   assert.equal(w.ebt.ledger()._chips.lookup(chip.pk).active, true);
 });

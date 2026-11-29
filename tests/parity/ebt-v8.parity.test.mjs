@@ -68,7 +68,7 @@ test('EBT-2: a HAT built off-chain from the documented layouts is accepted by se
   const hatMsg = (tag) => RTlib.transientHash(V(6), [padTag(tag), c.addressBytes, recordDigest, chipPubkey, chipSigR, chipSigS]);
   const settle = (sig) => c.call('settle', sessionID, amount, producerKey, { bytes: producerAddr }, meterKeyHash,
     chipHwId, chipSessionUwh, chipUptimeMs, chipNonce, chipPubkey, chipSigR, chipSigS, sig,
-    b32(0), b32(0), 0n, 1n, [b32(0), b32(0), b32(0), b32(0)], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
+    [b32(0), b32(0), b32(0), b32(0)], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
     0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n);
   // Signature accepted: settle moves on to the producer-attestation check.
   await assert.rejects(settle(signMessage(hatMsg('pollpower:ebt:v9:hat'), HAT.sk)), /PRODUCER_NOT_ATTESTED/);

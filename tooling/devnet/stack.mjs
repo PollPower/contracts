@@ -327,6 +327,21 @@ async function registerStatutoryLane(dn) {
   console.log(`[stack] registry change after EBT's deploy: statutory lane registered: kind ${rec.laneKindByte}, ${rec.bpsShare} bps, remit mode ${rec.remittanceMode}, effective epoch ${rec.effectiveEpoch}`);
 }
 
+/** Council-approved advanceEpoch to currentEpoch + 1 (same rate, same governance root), once. */
+async function advanceRegistryEpoch(dn) {
+  if (S.epochAdvanced) return;
+  const tr = await join(dn, 'tariff-registry-v1', S.tr, TR_WITNESSES);
+  const L = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
+  const from = BigInt(L._currentEpoch);
+  const le = (/** @type {bigint} */ n) => { const b = new Uint8Array(32); let x = n; for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
+  const h = runtimePersistentHash([padTag('pp:tariff:v1:advanceEpoch'), hexToBytes(S.tr), le(from), le(from + 1n), le(100n), L._governanceRoot]);
+  await approve(dn, h);
+  await tr.callTx.advanceEpoch(from + 1n, 100n, L._governanceRoot, nowSec());
+  S.epochAdvanced = true;
+  save();
+  console.log(`[stack] registry epoch ${from} -> ${from + 1n}`);
+}
+
 /** Approve `actionHash` on the council with slots 0 and 1 (2-of-3). */
 async function approve(dn, actionHash, slots = SOFT) {
   const ms = await loadModule('multisig-v8');
@@ -421,11 +436,16 @@ const STAGES = {
     // A registry change after EBT's deploy (the lane), then sync + re-mirror (fix #5).
     await registerStatutoryLane(dn);
     await mirrorAndAttest(dn, S.ebt, S, 'ebt-v8');
+    // Ultrareview #7: settle reads the registry's live epoch; the schedule and
+    // the lane take effect at epoch 1.
+    await advanceRegistryEpoch(dn);
     if (!S.chipRegistered) {
       const t = nowSec();
-      const h = P.councilChipHash(self, 1n, CHIP.pk, chipHwId(CHIP), PRODUCER.meter, PRODUCER.key, { bytes: PRODUCER.payout }, t);
+      // Ultrareview #6(a): the council binds the chip to its schedule and class.
+      const sid = hexToBytes(S.scheduleId);
+      const h = P.councilChipHash(self, 1n, CHIP.pk, chipHwId(CHIP), PRODUCER.meter, PRODUCER.key, { bytes: PRODUCER.payout }, sid, CLASS, t);
       await approve(dn, h);
-      await ebt.callTx.registerChip(CHIP.pk, chipHwId(CHIP), PRODUCER.meter, PRODUCER.key, { bytes: PRODUCER.payout }, t);
+      await ebt.callTx.registerChip(CHIP.pk, chipHwId(CHIP), PRODUCER.meter, PRODUCER.key, { bytes: PRODUCER.payout }, sid, CLASS, t);
       S.chipRegistered = true;
       save();
       console.log(`[stack] devnet chip registered (ieee ${Buffer.from(CHIP.ieee).toString('hex')})`);
@@ -540,7 +560,8 @@ const STAGES = {
       const t = nowSec();
       const r = await refused(async () => {
         const ebtFull = await join(dn, 'ebt-v8', A.ebt);
-        return ebtFull.callTx.registerChip(CHIP.pk, chipHwId(CHIP), PRODUCER.meter, PRODUCER.key, { bytes: PRODUCER.payout }, t);
+        return ebtFull.callTx.registerChip(CHIP.pk, chipHwId(CHIP), PRODUCER.meter, PRODUCER.key, { bytes: PRODUCER.payout },
+          hexToBytes(S.scheduleId), CLASS, t);
       });
       const L = await ledgerOf(dn, 'ebt-v8', A.ebt);
       check('SD-2 call a not-yet-inserted circuit (registerChip)', r.refused && !L._chips.member(CHIP.pk), r.why);
@@ -699,7 +720,7 @@ const STAGES = {
       registryAddress: S.tr, registryBuildDir: buildDir('tariff-registry-v1'),
     });
     // Registry gate on the real path (fix #5): a registry entry EBT has not
-    // synced (a retune to the same split, nonce 2), so the adapter's first
+    // synced (a retune to the same split; nonce 1, the first of epoch 1), so the adapter's first
     // settle must sync EBT itself, re-check, then plan.
     if (!S.gateRetuned) {
       const trMod = await loadModule('tariff-registry-v1');
@@ -709,8 +730,8 @@ const STAGES = {
       const sid = hexToBytes(S.scheduleId);
       const t = nowSec();
       const L = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
-      const auth = P.retuneAuthHash(trSelf, sid, CLASS, SPLIT, 100n, L._currentEpoch, 2n, t);
-      await tr.callTx.retuneClass(sid, CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), 2n, t,
+      const auth = P.retuneAuthHash(trSelf, sid, CLASS, SPLIT, 100n, L._currentEpoch, 1n, t);
+      await tr.callTx.retuneClass(sid, CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), 1n, t,
         { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
       S.gateRetuned = true;
       save();

@@ -28,7 +28,7 @@ const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let 
 const SPLIT = { producerShareBps: 5500n, ldShareBps: 1000n, opsShareBps: 2000n, daoShareBps: 500n, operatorMarginBps: 500n, statutoryTotalBps: 500n };
 const lane = (w, o) => ({
   scheduleId: w.scheduleId, laneKindByte: 1n, leviedBy: b32(0x71), bpsShare: 300n, remitAddress: b32(0x72),
-  basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 1n, remittanceMode: 1n, ...o,
+  basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 2n, remittanceMode: 1n, ...o,
 });
 const laneArgs = (l) => [l.scheduleId, l.laneKindByte, l.leviedBy, l.bpsShare, l.remitAddress, l.basis,
   l.applicabilityHash, l.statuteRefHash, l.effectiveEpoch, l.remittanceMode];
@@ -52,7 +52,7 @@ function settleArgs(w, amount, n) {
   const s = signSettle(w.ebtMod, w.ebt, f, { chip: w.keys.chip, hatSk: w.keys.hat.sk });
   return planSettleArgs({
     ebtModule: w.ebtMod, ledger: w.ebt.ledger(), fields: f, chip: s,
-    scheduleId: w.scheduleId, classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: T0,
+    epoch: w.tr.ledger()._currentEpoch, currentTime: T0,
   });
 }
 async function world() {
@@ -61,11 +61,12 @@ async function world() {
   const offChain = lane(w, { leviedBy: b32(0x81), bpsShare: 200n, remitAddress: b32(0x82), remittanceMode: 0n });
   await registerAndMirror(w, onChain);
   await registerAndMirror(w, offChain);
+  await w.advanceEpoch();   // ultrareview #7: both lanes take effect at epoch 2
   return { w, onChain, offChain };
 }
 // Minted so far by settle: producer slice + on-chain lane slices (from the plan's arguments).
 const mintedBySettle = (args, laneModes) =>
-  args[24] + args[19].reduce((a, amt, i) => a + (laneModes[i] === 1n ? amt : 0n), 0n);
+  args[20] + args[15].reduce((a, amt, i) => a + (laneModes[i] === 1n ? amt : 0n), 0n);
 
 test('LN-8-1: an off-chain-remit lane slice is not counted in _totalSupply', { skip }, async () => {
   const { w } = await world();
@@ -92,7 +93,7 @@ test('LN-8-3: supply equals minted + still-to-mint protocol slices after settles
   for (const [amount, n] of [[10_000n, 1], [7_777n, 2]]) {
     const args = settleArgs(w, amount, n);
     // Slot modes from the planned leviedBy: 0x71 = on-chain lane, 0x81 = off-chain lane.
-    const modes = args[17].map((lb) => (lb[0] === 0x71 ? 1n : lb[0] === 0x81 ? 0n : -1n));
+    const modes = args[13].map((lb) => (lb[0] === 0x71 ? 1n : lb[0] === 0x81 ? 0n : -1n));
     minted += mintedBySettle(args, modes);
     await w.ebt.call('settle', ...args);
   }

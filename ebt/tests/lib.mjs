@@ -183,6 +183,7 @@ export class EBT {
     // Registry-mirror maps.
     this._registeredLanesMirror = new Map();        // keyHex -> {record, writeActionSeq}
     this._classStatutoryTotalBpsMirror = new Map(); // keyHex -> number
+    this._classRateMirror = new Map();              // ultrareview #6(a): keyHex -> rateFiatPerKwh
     this._scheduleLiveMirror = new Map();           // sidHex -> bool
     // Fix #5: the root is read from the registry (syncRegistryRoot); empty until the first sync.
     this._registry = registry;
@@ -338,6 +339,7 @@ export class EBT {
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const cKey = classKey(scheduleId, classPath);
     this._classStatutoryTotalBpsMirror.set(toHex(cKey), Number(split.statutoryTotalBps));
+    this._classRateMirror.set(toHex(cKey), BigInt(rateFiatPerKwh));
   }
 
   // ---------------------------- read helpers -------------------------------
@@ -363,10 +365,8 @@ export class EBT {
   getRegistryActionLogHeadSeq() { return this._registryActionLogHeadSeqMirror; }
 
   // ---------------------------- per-slot settle check ----------------------
-  _settleCheckSlot(m, epoch, headSeq) {
-    if (!(BigInt(m.writeActionSeq) + CAL_MIRROR_STALE_TOLERANCE >= BigInt(headSeq))) {
-      revert('LANE_MIRROR_STALE');
-    }
+  _settleCheckSlot(m, epoch) {
+    // Freshness is exact and per lane (ultrareview #4), checked in settle.
     if (!(BigInt(m.record.retiredEpoch) === 0n || BigInt(m.record.retiredEpoch) > BigInt(epoch))) {
       revert('LANE_RETIRED_AT_EPOCH');
     }
@@ -405,21 +405,23 @@ export class EBT {
     if (!this.producerAttestations.has(toHex(attKey))) revert('PRODUCER_NOT_ATTESTED');
     if (!this.producerAttestations.get(toHex(attKey)).active) revert('OPERATOR_DEFEDERATED');
 
-    // 4. head tracker.
-    const headSeq = this._registryActionLogHeadSeqMirror;
-
-    // 5. SCHEDULE LIVENESS — I-14-B.
-    if (!this._scheduleLiveMirror.has(toHex(scheduleId))) revert('SCHEDULE_NOT_LIVE');
-    if (this._scheduleLiveMirror.get(toHex(scheduleId)) !== true) revert('SCHEDULE_NOT_LIVE');
+    // 4/5. Ultrareview #6(a): the contract takes scheduleId / classPath from
+    // the chip's council binding; this model has no chip registry, so it takes
+    // them as arguments (that binding is tested on the compiled contract,
+    // tests/contract/settle-derived.test.mjs). `epoch` and `fiatValueAtMint`
+    // arguments are IGNORED: the epoch is the registry's, the rate the mirror's.
+    void epoch; void fiatValueAtMint;
 
     // 6. CLASS STATUTORY TOTAL — for I-14-K.
     const cKey = classKey(scheduleId, classPath);
     if (!this._classStatutoryTotalBpsMirror.has(toHex(cKey))) revert('CLASS_NOT_LIVE');
     const statutoryTotalBps = BigInt(this._classStatutoryTotalBpsMirror.get(toHex(cKey)));
 
-    // 7. FIAT SANITY BAND — CAL-2.
-    if (BigInt(fiatValueAtMint) < CAL_2_FIAT_FLOOR) revert('FIAT_VALUE_OUT_OF_BAND');
-    if (BigInt(fiatValueAtMint) > CAL_2_FIAT_CEIL) revert('FIAT_VALUE_OUT_OF_BAND');
+    // 7. RATE from the mirror (ultrareview #6(a)); CAL-2 band.
+    if (!this._classRateMirror.has(toHex(cKey))) revert('CLASS_NOT_LIVE');
+    const rate = this._classRateMirror.get(toHex(cKey));
+    if (rate < CAL_2_FIAT_FLOOR) revert('FIAT_VALUE_OUT_OF_BAND');
+    if (rate > CAL_2_FIAT_CEIL) revert('FIAT_VALUE_OUT_OF_BAND');
 
     // 8. LANE RESOLUTION.
     const keys = [0, 1, 2, 3].map(i => laneKey(scheduleId, leviedBys[i], laneKindBytes[i]));
@@ -429,6 +431,14 @@ export class EBT {
     const zeroBuf = Buffer.alloc(32);
     const pop = ms.map(m => !bufEq(m.record.scheduleId, zeroBuf));
 
+    // 8b. LIVE REGISTRY READ (settleView): epoch, liveness, lane total, last changes.
+    const view = this._registry.settleView(scheduleId, keys);
+    const liveEpoch = view.epoch;
+    if (!view.scheduleLive) revert('SCHEDULE_NOT_LIVE');
+    for (let i = 0; i < 4; i++) {
+      if (pop[i] && BigInt(ms[i].writeActionSeq) !== BigInt(view.seqs[i])) revert('LANE_MIRROR_STALE');
+    }
+
     // 9. DEDUP — I-14-J.
     for (let i = 0; i < 4; i++) {
       for (let j = i + 1; j < 4; j++) {
@@ -437,7 +447,7 @@ export class EBT {
     }
 
     // 10. PER-SLOT FRESHNESS + LIVENESS + REMIT GUARD.
-    for (let i = 0; i < 4; i++) if (pop[i]) this._settleCheckSlot(ms[i], epoch, headSeq);
+    for (let i = 0; i < 4; i++) if (pop[i]) this._settleCheckSlot(ms[i], liveEpoch);
 
     // 11. STATUTORY SUM + OVERFLOW — I-14-K / I-14-I.
     let statutorySum = 0n, populatedCount = 0n;
@@ -446,6 +456,7 @@ export class EBT {
     }
     if (populatedCount === 4n && statutorySum < statutoryTotalBps) revert('SCHEDULE_LANE_OVERFLOW');
     if (statutorySum !== statutoryTotalBps) revert('LANE_SUM_MISMATCH');
+    if (statutorySum !== BigInt(view.laneTotalBps)) revert('LANE_TOTAL_MISMATCH');   // ultrareview #5
 
     // 12. WHOLE-CLASS 10000 — I-14-C.
     const whole = BigInt(operatorMarginBps) + BigInt(opsBps) + BigInt(ldBps)
@@ -495,8 +506,8 @@ export class EBT {
       sessionID: Buffer.from(sessionID),
       scheduleId: Buffer.from(scheduleId),
       classPath: Buffer.from(classPath),
-      epoch: BigInt(epoch),
-      fiatValueAtMint: BigInt(fiatValueAtMint),
+      epoch: BigInt(liveEpoch),
+      fiatValueAtMint: BigInt(rate),
       producerAddr: Buffer.from(producerAddr),
       amount: BigInt(amount),
     });
@@ -920,6 +931,10 @@ export function buildScenario(opts = {}) {
     });
     t += 100n;
   }
+  // Ultrareview #7: settle uses the registry's live epoch, so the registry is
+  // advanced to the scenario's settle epoch (default 2: the lanes are live).
+  const settleEpoch = opts.epoch ?? 2n;
+  while (fx.registry._currentEpoch < settleEpoch) { doAdvanceEpoch(fx, t, refRate); t += 100n; }
 
   warmMirror(ebt, fx);
 

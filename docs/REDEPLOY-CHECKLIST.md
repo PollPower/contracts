@@ -6,6 +6,37 @@ Dividend v3) is replaced by a redeploy carrying the internal review fixes on
 finalize, council binding, G16 setup) follows the usual runbooks. This list
 covers what changes in public, and when.
 
+## Before the redeploy
+
+- [ ] **Devnet gate:** every entry in [`DEVNET-GATE.md`](./DEVNET-GATE.md)
+      passes on a devnet pass with the exact builds to be deployed.
+
+## G16 post-deploy setup: additions for this build
+
+On top of the existing G16 steps (TR bootstrap, charter root, schedule, lanes,
+K5 swap), before the first settle or redemption:
+
+- [ ] **Confirm `settleView` is installed** on the new TariffRegistry: it is
+      in the ceremony registry deploy (not a later insert), so check the
+      deployed state's operations include `settleView` with the build's key
+      (`checkFinalized` against `build/l9/tariff-registry-v1` does this; record
+      the result). Without it every settle fails.
+- [ ] **Advance the registry to the schedule's effective epoch** (council
+      `advanceEpoch`). Settle now reads the registry's live epoch and refuses
+      `SCHEDULE_NOT_LIVE` before it.
+- [ ] **Register every chip with its schedule and class** (council):
+      `registerChip(..., scheduleId, classPath, currentTime)`, approved as
+      `councilChipHash(self, 1, chipPubkey, hwId, meterKeyHash, producerKey,
+      producerAddr, scheduleId, classPath, currentTime)`. Settle takes the
+      tariff from this binding only.
+- [ ] **Mirror the class with its rate** (`mirrorClassStatutoryTotal`, which
+      now also stores `_classRateMirror`) and every live lane, after the
+      registry's lanes and retunes are in.
+- [ ] **Set the KES redemption rate via the council**
+      (`setKesRedemptionRate(rate, currentTime)`, approved as
+      `councilKesRateHash(self, rate, currentTime)`). KES redemptions fail
+      `KES_RATE_NOT_SET` until then.
+
 ## Redeploy day: public updates
 
 Do these after the new suite is deployed, finalized and verified read-only.
@@ -65,16 +96,30 @@ EBT v8:
   `ESCROW_ATTESTATION_FUTURE`, and age measured against block time.
 - **Off-chain lane slices** (`remittanceMode != 1`) are excluded from
   `_totalSupply` and accrued per lane in `_offchainRemitAccrued`.
+- **settle takes no tariff input** (ultrareview #6(a)/#7): `scheduleId`,
+  `classPath`, `epoch` and `fiatValueAtMint` are gone from its arguments
+  (25 now). The schedule and class come from the chip's council binding, the
+  epoch from the registry (live, `TariffRegistry.settleView`), the rate from
+  the new `_classRateMirror`. The settle record carries those values.
+- **registerChip** gains `scheduleId, classPath` (before `currentTime`);
+  `councilChipHash` covers them (11 fields). `ChipRecord` gains them too.
+- **Lane freshness is per lane and exact** (ultrareview #4): each enumerated
+  lane's mirror must be at the lane's last registry change
+  (`LANE_MIRROR_STALE`). `CAL_MIRROR_STALE_TOLERANCE` is gone.
+- **Lane completeness** (ultrareview #5): the enumerated lanes must sum to the
+  schedule's live lane total in the registry (`LANE_TOTAL_MISMATCH`), on top
+  of the class total (`LANE_SUM_MISMATCH`). After a lane change, settles for a
+  class wait for the lane mirror and a class retune.
 - New ledger fields: `_rootSyncCount`, `_rootBySync`, `_syncOfRoot`,
   `_escrowRedeemedByAttestation`, `_latestEscrowEpoch`, `_kesRedemptionRate`,
-  `_offchainRemitAccrued`.
+  `_offchainRemitAccrued`, `_classRateMirror`.
 
 EBT v8 and TariffRegistry v1:
 
 - **Timestamps:** `TIME_SKEW` 300 -> 3600 s. Caller timestamps must not be in
   the future and must be newer than block time minus `TIME_SKEW`
-  (`STALE_TIMESTAMP`). Cooldowns are measured in block time and can run up to
-  `TIME_SKEW` past nominal (retune about 61 min, reissue about 2 h).
+  (`STALE_TIMESTAMP`). The manualReissue cooldown is measured in block time
+  and can run up to `TIME_SKEW` past nominal (about 2 h).
 - **Registry root window:** event proofs are accepted against any of the last
   `REGISTRY_ROOT_WINDOW` (64) synced roots, not only the latest mirror
   (`EVENT_PROOF_INVALID` otherwise).
@@ -84,6 +129,13 @@ TariffRegistry v1:
 
 - **registerSchedule** refuses an existing `scheduleId`
   (`SCHEDULE_ALREADY_REGISTERED`).
+- **settleView(scheduleId, k0..k3)** (new, witness-free): the current epoch,
+  the schedule's liveness at it, the schedule's live lane total and each
+  lane's last change. In the ceremony deploy.
+- **registerLane / retireLane** maintain `_laneLastSeq` and
+  `_scheduleLaneTotals` (one pending effective epoch per schedule at a time:
+  `LANE_PENDING_EPOCH_CONFLICT` for a second, different one until the first
+  is live).
 
 The new build has new verifier keys for every changed circuit, so tooling
 that pins verifier-key hashes (ceremony `expectedVk`, `checkFinalized`,

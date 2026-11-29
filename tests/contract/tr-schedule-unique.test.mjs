@@ -33,7 +33,7 @@ async function advance(w, to) {
 const DUP = /SCHEDULE_ALREADY_REGISTERED/;
 
 test('TR-S9-1 (negative): a second approved registration for the same node and epoch cannot replace a live schedule', { skip }, async () => {
-  const w = await settleWorld();
+  const w = await settleWorld({ advanceEpoch: false });   // registry at epoch 0 (schedule effective at 1)
   const node = w.record.nodeId;
   const before = w.tr.ledger()._registeredSchedules.lookup(w.scheduleId);
   const rogueOperator = newMachineKey();
@@ -44,7 +44,7 @@ test('TR-S9-1 (negative): a second approved registration for the same node and e
 });
 
 test('TR-S9-2 (negative): a retired schedule cannot be revived by re-registering its node and epoch', { skip }, async () => {
-  const w = await settleWorld();
+  const w = await settleWorld({ advanceEpoch: false });   // registry at epoch 0 (schedule effective at 1)
   const node = w.record.nodeId;
   await register(w, node, b32(0x5e), w.operator.pk, 5n);            // pending schedule, effective at epoch 5
   const sid = w.tr.ledger()._activeScheduleByNode.lookup(node);
@@ -58,7 +58,7 @@ test('TR-S9-2 (negative): a retired schedule cannot be revived by re-registering
 });
 
 test('TR-S9-3: the same node can still register a schedule for a different effective epoch', { skip }, async () => {
-  const w = await settleWorld();
+  const w = await settleWorld({ advanceEpoch: false });   // registry at epoch 0 (schedule effective at 1)
   const node = w.record.nodeId;
   await register(w, node, b32(0x60), w.operator.pk, 7n);
   const sid = w.tr.ledger()._activeScheduleByNode.lookup(node);

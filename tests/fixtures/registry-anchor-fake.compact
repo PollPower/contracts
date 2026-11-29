@@ -22,3 +22,17 @@ export circuit setAnchor(root: Bytes<32>, count: Uint<64>): [] {
 export circuit actionLogAnchor(): ActionLogAnchor {
   return ActionLogAnchor { root: _root, count: _count };
 }
+
+// EBT's TariffRegistryAnchor type also declares settleView (ultrareview
+// #6(a)); the look-alike implements it (nothing live) so the type binds.
+struct SettleView {
+  epoch:        Uint<64>,
+  scheduleLive: Boolean,
+  laneTotalBps: Uint<32>,
+  seq0: Uint<64>, seq1: Uint<64>, seq2: Uint<64>, seq3: Uint<64>,
+}
+
+export circuit settleView(scheduleId: Bytes<32>, k0: Bytes<32>, k1: Bytes<32>, k2: Bytes<32>, k3: Bytes<32>): SettleView {
+  return SettleView { epoch: _count, scheduleLive: false, laneTotalBps: 0,   // reads the ledger: a provable circuit
+    seq0: 0, seq1: 0, seq2: 0, seq3: 0 };
+}

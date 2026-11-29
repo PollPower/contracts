@@ -150,18 +150,16 @@ test('WI16-E-2a (negative, PoC): an older class entry cannot be re-mirrored over
   const SPLIT2 = { ...SPLIT, statutoryTotalBps: 500n, producerShareBps: 5500n };
   await w.retune(SPLIT2, 100n, 2n, T0 + 7200n);
   await advanceRoot(w);
-  await w.mirrorClass(2, SPLIT2, 100n, T0 + 7200n);
-  await assert.rejects(w.mirrorClass(1, SPLIT), /MIRROR_STALE_ENTRY/);
+  await w.mirrorClass(w.classSeq + 1, SPLIT2, 100n, T0 + 7200n);
+  await assert.rejects(w.mirrorClass(w.classSeq, SPLIT), /MIRROR_STALE_ENTRY/);
   // The class keeps its 500-bps statutory share: a settle without the lane fails.
   await assert.rejects(w.settle(10000n), /LANE_SUM_MISMATCH/);
 });
 
 test('WI16-E-2b (negative, PoC): a retired schedule cannot be made live again by replaying its registration', { skip }, async () => {
   const w = await world();
-  const epochHash = runtimePersistentHash([padTag('pp:tariff:v1:advanceEpoch'), w.tr.addressBytes, le32(0), le32(1), le32(100), w.tr.ledger()._governanceRoot]);
-  await w.approve(epochHash);
-  await w.tr.call('advanceEpoch', 1n, 100n, w.tr.ledger()._governanceRoot, T0);
-  const retireHash = runtimePersistentHash([padTag('pp:tariff:v1:retireSchedule'), w.tr.addressBytes, w.scheduleId, le32(1)]);
+  await w.advanceEpoch();   // epoch 1 -> 2 (the world starts at 1)
+  const retireHash = runtimePersistentHash([padTag('pp:tariff:v1:retireSchedule'), w.tr.addressBytes, w.scheduleId, le32(2)]);
   await w.approve(retireHash);
   await w.tr.call('retireSchedule', w.scheduleId, T0);
   await advanceRoot(w);
@@ -175,7 +173,7 @@ test('WI16-E-2b (negative, PoC): a retired schedule cannot be made live again by
 
 test('WI16-E-2c (negative): the same entry cannot be applied twice', { skip }, async () => {
   const w = await world();
-  await assert.rejects(w.mirrorClass(1, SPLIT), /MIRROR_STALE_ENTRY/);
+  await assert.rejects(w.mirrorClass(w.classSeq, SPLIT), /MIRROR_STALE_ENTRY/);
   await assert.rejects(w.mirrorSchedule(0), /MIRROR_STALE_ENTRY/);
 });
 
@@ -184,10 +182,11 @@ test('WI16-E-3 (negative, PoC): a proof\'s actionSeq must match its Merkle path'
   const SPLIT2 = { ...SPLIT, opsShareBps: 2500n, producerShareBps: 5500n };
   await w.retune(SPLIT2, 100n, 2n, T0 + 7200n);
   await advanceRoot(w);
-  for (const forged of [999n, 1n, 3n]) {
+  const seq = w.classSeq + 1;
+  for (const forged of [999n, BigInt(seq - 1), BigInt(seq + 1)]) {
     await assert.rejects(
-      w.ebt.call('mirrorClassStatutoryTotal', w.entries[2], w.scheduleId, CLASS, SPLIT2, 100n, T0 + 7200n, w.tree.proof(2, forged)),
+      w.ebt.call('mirrorClassStatutoryTotal', w.entries[seq], w.scheduleId, CLASS, SPLIT2, 100n, T0 + 7200n, w.tree.proof(seq, forged)),
       /EVENT_PROOF_INVALID/, `actionSeq ${forged}`);
   }
-  await w.mirrorClass(2, SPLIT2, 100n, T0 + 7200n); // the true seq (2) works
+  await w.mirrorClass(seq, SPLIT2, 100n, T0 + 7200n); // the true seq works
 });

@@ -492,6 +492,8 @@ export class TariffRegistry {
     this._actionLogZeros = new Map();        // level -> hash
     // WI-13.1: lane records.
     this._registeredLanes = new Map();       // laneKeyHex -> LaneRecord
+    this._laneLastSeq = new Map();           // ultrareview #4: laneKeyHex -> seq of its last change
+    this._scheduleLaneTotals = new Map();    // ultrareview #5: scheduleIdHex -> { liveBps, pendingBps, pendingEpoch }
     // Event log.
     this._actionLog = new Map();             // seq -> RegistryActionEntry
     this._actionSeq = 0n;
@@ -1033,7 +1035,15 @@ export class TariffRegistry {
       remittanceMode: Number(remittanceMode),
       registeredAt: BigInt(currentTime),
     };
+    // Ultrareview #4/#5: last change + schedule lane total (one pending epoch at a
+    // time). Checked before any write: this model has no transaction rollback.
+    const tot = this.foldedLaneTotals(scheduleId);
+    if (tot.pendingBps !== 0n && tot.pendingEpoch !== BigInt(effectiveEpoch)) revert('LANE_PENDING_EPOCH_CONFLICT');
     this._registeredLanes.set(toHex(lKey), record);
+    this._laneLastSeq.set(toHex(lKey), this._actionSeq);
+    this._scheduleLaneTotals.set(toHex(scheduleId), {
+      liveBps: tot.liveBps, pendingBps: tot.pendingBps + BigInt(bpsShare), pendingEpoch: BigInt(effectiveEpoch),
+    });
 
     // (h) Emit action kind 1 = LANE_REGISTERED.
     const payloadHash = laneActionPayloadHash(1, record);
@@ -1075,12 +1085,34 @@ export class TariffRegistry {
     // (e) Mark retired.
     rec.retiredEpoch = this._currentEpoch;
     this._registeredLanes.set(key, rec);
+    // Ultrareview #4/#5.
+    this._laneLastSeq.set(key, this._actionSeq);
+    const tot = this.foldedLaneTotals(scheduleId);
+    const bps = BigInt(rec.bpsShare);
+    if (BigInt(rec.effectiveEpoch) <= this._currentEpoch) tot.liveBps -= bps; else tot.pendingBps -= bps;
+    this._scheduleLaneTotals.set(toHex(scheduleId), tot);
 
     // (f) Emit action kind 7 = LANE_RETIRED.
     const schedRec = this._registeredSchedules.get(toHex(scheduleId));
     const payloadHash = laneActionPayloadHash(7, rec);
     this.emitAction(7, scheduleId, schedRec.nodeId, actionHash, payloadHash, currentTime);
     return { actionHash, payloadHash };
+  }
+
+  // -------------------------- ultrareview #6(a)/#7/#4/#5 settleView ----------
+  foldedLaneTotals(scheduleId) {
+    const t = { ...(this._scheduleLaneTotals.get(toHex(scheduleId)) ?? { liveBps: 0n, pendingBps: 0n, pendingEpoch: 0n }) };
+    if (t.pendingBps !== 0n && t.pendingEpoch <= this._currentEpoch) return { liveBps: t.liveBps + t.pendingBps, pendingBps: 0n, pendingEpoch: 0n };
+    return t;
+  }
+  settleView(scheduleId, keys) {
+    const e = this._currentEpoch;
+    const rec = this._registeredSchedules.get(toHex(scheduleId));
+    const scheduleLive = !!rec && BigInt(rec.effectiveEpoch) <= e && (BigInt(rec.retiredEpoch) === 0n || BigInt(rec.retiredEpoch) > e);
+    return {
+      epoch: e, scheduleLive, laneTotalBps: this.foldedLaneTotals(scheduleId).liveBps,
+      seqs: keys.map((k) => this._laneLastSeq.get(toHex(k)) ?? 0n),
+    };
   }
 
   // -------------------------- WI-13.1 resolveLane ------------------------------

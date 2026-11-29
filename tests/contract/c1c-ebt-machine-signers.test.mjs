@@ -99,7 +99,7 @@ const hatMsg = (mod, target, f = HAT_FIELDS) => {
 // settle with fields f, an honest chip part for (c, f) unless `chip` overrides it, and HAT signature `sig`.
 const settle = (c, sig, f = HAT_FIELDS, chip = {}) => c.call('settle',
   ...settleHatArgs(f, { ...chipPart(c.mod, c, f), ...chip, hatSig: sig }),
-  b32(0), b32(0), 0n, 1n, [b32(0), b32(0), b32(0), b32(0)], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
+  [b32(0), b32(0), b32(0), b32(0)], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
   0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, NOW);
 const BAD_HAT = /Bad HAT signature/;
 const HAT_ACCEPTED = /PRODUCER_NOT_ATTESTED/; // the next check after the signature
