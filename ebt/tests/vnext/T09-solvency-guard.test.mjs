@@ -1,6 +1,6 @@
 // T09 — escrow solvency guard boundary (v2 brief T9, I-14-F). A KES redemption
-// succeeds when the attested trust float exactly covers outstanding + KES
-// obligation, and fails SOLVENCY_GUARD_FAILED one satoshi short.
+// succeeds when the attested trust float exactly covers outstanding EBT x the KES
+// rate (review 2026-11-29), and fails SOLVENCY_GUARD_FAILED one unit short.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ function redeemKes(sc, tariffPath, att) {
 }
 
 test('T09 solvency guard: exact float passes, one short fails', () => {
-  const base = { attestedOutstandingEbt: 0n, attestationEpoch: 2_000_000n };
+  const base = { attestedOutstandingEbt: 100n, attestationEpoch: 2_000_000n };
 
   // Exactly covering -> passes.
   {
@@ -53,7 +53,7 @@ test('T09b KES obligation uses the council rate, not fiatValueAtMint', () => {
   sc.ebt.setKesRedemptionRate({ rate: 100n });
   const cheap = { scheduleId: sc.scheduleId, classPath: sc.classPath, epoch: 2n, fiatValueAtMint: 1n };
   assertReverts(
-    () => redeemKes(sc, cheap, { attestedOutstandingEbt: 0n, attestationEpoch: 2_000_000n, attestedTrustFloat: 9999n }),
+    () => redeemKes(sc, cheap, { attestedOutstandingEbt: 100n, attestationEpoch: 2_000_000n, attestedTrustFloat: 9999n }),
     'SOLVENCY_GUARD_FAILED',
   );
 });
@@ -63,7 +63,7 @@ test('T09c no KES redemption before a rate is set', () => {
   sc.ebt.settle(buildSettleArgs(sc));
   const tp = { scheduleId: sc.scheduleId, classPath: sc.classPath, epoch: 2n, fiatValueAtMint: 100n };
   assertReverts(
-    () => redeemKes(sc, tp, { attestedOutstandingEbt: 0n, attestationEpoch: 2_000_000n, attestedTrustFloat: 10n ** 9n }),
+    () => redeemKes(sc, tp, { attestedOutstandingEbt: 100n, attestationEpoch: 2_000_000n, attestedTrustFloat: 10n ** 9n }),
     'KES_RATE_NOT_SET',
   );
 });
@@ -73,8 +73,23 @@ test('T09d an attestation older than one already used is refused', () => {
   sc.ebt.settle(buildSettleArgs(sc));
   sc.ebt.setKesRedemptionRate({ rate: 1n });
   const tp = { scheduleId: sc.scheduleId, classPath: sc.classPath, epoch: 2n, fiatValueAtMint: 100n };
-  const newer = { attestedOutstandingEbt: 0n, attestationEpoch: 2_000_000n, attestedTrustFloat: 10n ** 9n };
+  const newer = { attestedOutstandingEbt: 100n, attestationEpoch: 2_000_000n, attestedTrustFloat: 10n ** 9n };
   const older = { ...newer, attestationEpoch: 1_999_990n };
   redeemKes(sc, tp, newer);
   assertReverts(() => redeemKes(sc, tp, older), 'ESCROW_ATTESTATION_SUPERSEDED');
+});
+
+// Review 2026-11-29 (#1): EBT redeemed per attestation epoch never exceeds its
+// attested outstanding, and attestations sharing an epoch share the total.
+test('T09e one attestation epoch never redeems more EBT than it attested outstanding', () => {
+  const sc = buildScenario();
+  sc.ebt.settle(buildSettleArgs(sc));
+  sc.ebt.setKesRedemptionRate({ rate: 1n });
+  const tp = { scheduleId: sc.scheduleId, classPath: sc.classPath, epoch: 2n, fiatValueAtMint: 100n };
+  const a = { attestedOutstandingEbt: 150n, attestationEpoch: 2_000_000n, attestedTrustFloat: 10n ** 9n };
+  redeemKes(sc, tp, a);                                              // 100 of 150
+  assertReverts(() => redeemKes(sc, tp, a), 'ESCROW_OUTSTANDING_EXCEEDED');
+  const b = { ...a, attestedTrustFloat: 2n * 10n ** 9n };            // same epoch, other float
+  assertReverts(() => redeemKes(sc, tp, b), 'ESCROW_OUTSTANDING_EXCEEDED');
+  assert.equal(sc.ebt._escrowRedeemedByEpoch.get(2_000_000n), 100n);
 });

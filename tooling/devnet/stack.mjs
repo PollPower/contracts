@@ -21,7 +21,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createEbtSettleChain } from '../settle/ebt-settle-chain.mjs';
 import { createLdRelay } from '../ld/ld-relay.mjs';
-import { planSettleArgs } from '../settle/settle-plan.mjs';
+import { planSettle, planSettleArgs } from '../settle/settle-plan.mjs';
 import { createSettleWatcherService } from '../watcher/settle-watcher-service.mjs';
 import { registerLaneActionHash, registerLaneArgs, findLane, assertPollPowerRemit } from '../tariff/lane.mjs';
 import { deployCouncil, deployTariffRegistry, deployEbt, deployLd, suiteManifest } from '../deploy/deploy-suite.mjs';
@@ -720,8 +720,10 @@ const STAGES = {
       registryAddress: S.tr, registryBuildDir: buildDir('tariff-registry-v1'),
     });
     // Registry gate on the real path (fix #5): a registry entry EBT has not
-    // synced (a retune to the same split; nonce 1, the first of epoch 1), so the adapter's first
-    // settle must sync EBT itself, re-check, then plan.
+    // synced, so the adapter's first settle must sync EBT itself, re-check,
+    // then plan. The entry is a retune of ANOTHER class (nonce 1, the first of
+    // epoch 1): since review 2026-11-29 a retune of the chip's own class, even
+    // to the same split, waits for its re-mirror (CLASS_MIRROR_STALE).
     if (!S.gateRetuned) {
       const trMod = await loadModule('tariff-registry-v1');
       const P = trMod.pureCircuits;
@@ -730,8 +732,9 @@ const STAGES = {
       const sid = hexToBytes(S.scheduleId);
       const t = nowSec();
       const L = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
-      const auth = P.retuneAuthHash(trSelf, sid, CLASS, SPLIT, 100n, L._currentEpoch, 1n, t);
-      await tr.callTx.retuneClass(sid, CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), 1n, t,
+      const GATE_CLASS = new Uint8Array(32).fill(0xc2);
+      const auth = P.retuneAuthHash(trSelf, sid, GATE_CLASS, SPLIT, 100n, L._currentEpoch, 1n, t);
+      await tr.callTx.retuneClass(sid, GATE_CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), 1n, t,
         { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
       S.gateRetuned = true;
       save();
@@ -916,12 +919,13 @@ const STAGES = {
     };
     const s = signSettle(ebtMod, { addressBytes: self }, f, { chip: CHIP, hatSk: METER_AUTHORITY.sk });
     // Split planned from EBT's live mirrors (class + statutory lane), as pp-settle-service does.
-    const args = planSettleArgs({
+    // Review 2026-11-29 (A): no tariff input; the split is read by name, not by argument position.
+    const { args, split } = planSettle({
       ebtModule: ebtMod, ledger: await ledgerOf(dn, 'ebt-v8', S.ebt), registryLedger: await ledgerOf(dn, 'tariff-registry-v1', S.tr),
-      fields: f, chip: s, scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: nowSec(),
+      fields: f, chip: s, currentTime: nowSec(),
     });
-    console.log(`[stack] planned split: producer ${args[24]}, ops ${args[25]}, dividend ${args[26]}, dao ${args[27]}, lanes ${args[19].join('/')}`);
-    if (args[19][0] !== (amount * LANE.bpsShare) / 10000n) throw new Error('settle plan does not pay the statutory lane');
+    console.log(`[stack] planned split: producer ${split.producer}, ops ${split.ops}, dividend ${split.ld}, dao ${split.dao}, lanes ${split.lanes.join('/')}`);
+    if (split.lanes[0] !== (amount * LANE.bpsShare) / 10000n) throw new Error('settle plan does not pay the statutory lane');
     const t0 = Date.now();
     const r = await submitSettleWithRetry({
       args,
@@ -1011,8 +1015,8 @@ const STAGES = {
     say(`meter-authority-service checked that signature and countersigned. Amount = floor(uWh / 1000) = ${f.amount} EBT.`);
     const L0 = await ledgerOf(dn, 'ebt-v8', S.ebt);
     if (L0._settledSessions.member(f.sessionID)) { say('(already settled in an earlier take)'); return; }
-    const args = planSettleArgs({ ebtModule: ebtMod, ledger: L0, fields: f, chip: s, scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: nowSec() });
-    say(`Split from the class on chain: producer ${args[24]}, operations ${args[25]}, Living Dividend ${args[26]}, DAO ${args[27]}, statutory lane ${args[19][0]} (paid on chain to the lane's remit address).`);
+    const { args, split } = planSettle({ ebtModule: ebtMod, ledger: L0, registryLedger: await ledgerOf(dn, 'tariff-registry-v1', S.tr), fields: f, chip: s, currentTime: nowSec() });
+    say(`Split from the class on chain: producer ${split.producer}, operations ${split.ops}, Living Dividend ${split.ld}, DAO ${split.dao}, statutory lane ${split.lanes[0]} (paid on chain to the lane's remit address).`);
     const r = await timed('Proving and submitting settle', () => submitSettleWithRetry({
       args, submit: (a) => ebt.callTx.settle(...a),
       alreadySettled: async () => (await ledgerOf(dn, 'ebt-v8', S.ebt))._settledSessions.member(f.sessionID),

@@ -89,10 +89,16 @@ EBT v8:
 - **manualReissue** gains `executedAt` (owner-signed, must be recent; drives
   the cooldown and is stored as `reissuedAt`). The owner digest changes, so
   owner-sign tooling must use the new build (`tooling/owner/owner-sign.mjs`).
-- **Escrow attestations** accumulate: `_escrowRedeemedByAttestation` tracks the
-  KES redeemed against each attestation, and redeem requires
-  trustFloat >= outstanding + redeemed so far + this redemption. New checks:
-  `ESCROW_ATTESTATION_SUPERSEDED` (epoch below `_latestEscrowEpoch`),
+- **Escrow attestation semantics changed** (review 2026-11-29; the attestor
+  and its signed message are unchanged): redeem requires
+  trustFloat (KES) >= attestedOutstandingEbt x `_kesRedemptionRate`
+  (`SOLVENCY_GUARD_FAILED`), and the EBT redeemed against one attestation
+  epoch, all attestations of that epoch together, may not exceed its
+  attestedOutstandingEbt (`ESCROW_OUTSTANDING_EXCEEDED`; running total
+  `_escrowRedeemedByEpoch`, EBT, keyed on `attestationEpoch`). So the
+  attestor's outstanding figure must count every unredeemed EBT, and a fresh
+  attestation (new epoch) is needed once an epoch's outstanding is used up.
+  Also: `ESCROW_ATTESTATION_SUPERSEDED` (epoch below `_latestEscrowEpoch`),
   `ESCROW_ATTESTATION_FUTURE`, and age measured against block time.
 - **Off-chain lane slices** (`remittanceMode != 1`) are excluded from
   `_totalSupply` and accrued per lane in `_offchainRemitAccrued`.
@@ -110,17 +116,25 @@ EBT v8:
   schedule's live lane total in the registry (`LANE_TOTAL_MISMATCH`), on top
   of the class total (`LANE_SUM_MISMATCH`). After a lane change, settles for a
   class wait for the lane mirror and a class retune.
+- **Class freshness is exact** (review 2026-11-29): the class mirror must be
+  at the class's last retune (`_mirrorSeq[classKey]` == `settleView`'s
+  `classSeq`), else `CLASS_MIRROR_STALE`. After any retune, re-mirror it
+  before settles for that class resume.
 - **Settle clients (pp-settle-service)** treat `LANE_MIRROR_*`,
-  `SCHEDULE_NOT_LIVE` and `LANE_TOTAL_MISMATCH` as retry-later (the mirrors or
-  the registry epoch have not caught up), not as failures. `CLASS_NOT_LIVE` is
+  `CLASS_MIRROR_STALE`, `SCHEDULE_NOT_LIVE` and `LANE_TOTAL_MISMATCH` as
+  retry-later (the mirrors or the registry epoch have not caught up), not as
+  failures. The chain adapter (`tooling/settle/ebt-settle-chain.mjs`) takes no
+  tariff input any more: `settle({ fields, chipPubkeyHex, chipSigHex, hatSig })`. `CLASS_NOT_LIVE` is
   a configuration error (a chip bound to a class or schedule EBT does not have).
 - New ledger fields: `_rootSyncCount`, `_rootBySync`, `_syncOfRoot`,
-  `_escrowRedeemedByAttestation`, `_latestEscrowEpoch`, `_kesRedemptionRate`,
-  `_offchainRemitAccrued`, `_classRateMirror`, `_kesRateSetAt`.
+  `_escrowRedeemedByEpoch`, `_latestEscrowEpoch`, `_kesRedemptionRate`,
+  `_offchainRemitAccrued`, `_classRateMirror`, `_kesRateSetAt`,
+  `_escrowAttestorSetAt`.
 - **Council actions run in proposal order** (review 2026-11-29):
-  `setKesRedemptionRate`, `registerChip` and `revokeChip` refuse a
-  `currentTime` at or before the last applied one for that setting
-  (`COUNCIL_ACTION_OUT_OF_ORDER`; `_kesRateSetAt`, `ChipRecord.setAt`). An
+  `setKesRedemptionRate`, `registerChip`, `revokeChip` and
+  `execMultisigOp` op 4 (setEscrowAttestor) refuse a `currentTime` at or
+  before the last applied one for that setting (`COUNCIL_ACTION_OUT_OF_ORDER`;
+  `_kesRateSetAt`, `ChipRecord.setAt`, `_escrowAttestorSetAt`). An
   approved-but-unexecuted older action is dead once a newer one runs.
 
 EBT v8 and TariffRegistry v1:
@@ -141,9 +155,18 @@ TariffRegistry v1:
 - **retuneClass** requires `statutoryTotalBps` == the schedule's live lane
   total (`RETUNE_STATUTORY_MISMATCH`). After lanes go live or retire, retune
   and re-mirror every class of the schedule (operator runbook).
-- **settleView(scheduleId, k0..k3)** (new, witness-free): the current epoch,
-  the schedule's liveness at it, the schedule's live lane total and each
-  lane's last change. In the ceremony deploy.
+- **settleView(scheduleId, classPath, k0..k3)** (new, witness-free): the
+  current epoch, the schedule's liveness at it, the schedule's live lane
+  total, each lane's last change and (review 2026-11-29) the class's last
+  retune seq (`classSeq`; new ledger `_classLastSeq`, written by retuneClass).
+  In the ceremony deploy.
+- **Council actions run in proposal order** (review 2026-11-29):
+  `setValidator`, `setNationalContext`, `registerLane` and `retireLane` refuse
+  a `currentTime` at or before the last applied one (`COUNCIL_ACTION_OUT_OF_ORDER`;
+  `_validatorSetAt`, `_nationalContextSetAt`, `_laneSetAt` per lane).
+  **setNationalContext's approval hash now binds `currentTime`** (appended:
+  `[tag, self, epoch, ldFloor, opsFloor, band, currentTime]`), so admin tooling
+  that builds it must add the time.
 - **registerLane / retireLane** maintain `_laneLastSeq` and
   `_scheduleLaneTotals` (one pending effective epoch per schedule at a time:
   `LANE_PENDING_EPOCH_CONFLICT` for a second, different one until the first

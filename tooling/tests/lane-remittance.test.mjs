@@ -135,3 +135,36 @@ test('LR-11 (negative): an anchor whose hash differs from the log (record rewrit
   createRemittanceLog(f).append(REC({ ebtAmount: '1' }));
   assert.throws(() => checkAnchors(createRemittanceLog(f).records(), readAnchors(ops)), /anchored record 0 differs/);
 });
+
+// Review 2026-11-29 (#4): reconciliation reads EBT's _offchainRemitAccrued
+// (cumulative, per laneKey) and refuses if it disagrees with the recompute
+// from settle events.
+import { reconcileWithChain } from '../tariff/lane-remittance.mjs';
+
+const KEY = b32(0x5a);
+const ledgerWith = (/** @type {bigint | null} */ v) => ({
+  _offchainRemitAccrued: { member: (k) => v !== null && k.every((x, i) => x === KEY[i]), lookup: () => v },
+});
+const OFF = lane({ remittanceMode: 0n });
+const BPS = { producer: 6200n, ops: 2000n, ld: 1000n, dao: 500n, lanes: [300n] };
+const EVENTS = [{ id: 1, amount: 10_000n }, { id: 2, amount: 5_000n }];   // 300 + 150
+
+test('LR-12: an off-chain lane reconciles against the chain total when the recompute agrees', () => {
+  const accrued = laneAccrual({ events: EVENTS, bps: BPS, laneIndex: 0 });
+  const r = reconcileWithChain({ ledger: ledgerWith(450n), lane: OFF, laneKey: KEY, accrued, records: [{ ebtAmount: '100' }] });
+  assert.deepEqual([r.onChain, r.accrued, r.remitted, r.outstanding], [450n, 450n, 100n, 350n]);
+});
+
+test('LR-13 (negative): a recompute that disagrees with _offchainRemitAccrued is refused', () => {
+  const missing = laneAccrual({ events: EVENTS.slice(0, 1), bps: BPS, laneIndex: 0 });   // an event not yet indexed
+  assert.throws(() => reconcileWithChain({ ledger: ledgerWith(450n), lane: OFF, laneKey: KEY, accrued: missing, records: [] }), /ACCRUAL_MISMATCH/);
+  const all = laneAccrual({ events: EVENTS, bps: BPS, laneIndex: 0 });
+  assert.throws(() => reconcileWithChain({ ledger: ledgerWith(null), lane: OFF, laneKey: KEY, accrued: all, records: [] }), /ACCRUAL_MISMATCH/);
+});
+
+test('LR-14 (negative): an on-chain-remit lane with an _offchainRemitAccrued entry is refused', () => {
+  const accrued = laneAccrual({ events: EVENTS, bps: BPS, laneIndex: 0 });
+  assert.throws(() => reconcileWithChain({ ledger: ledgerWith(450n), lane: lane(), laneKey: KEY, accrued, records: [] }), /ACCRUAL_MISMATCH/);
+  // No entry: the lane is minted on chain, and reconcile runs on the recompute.
+  assert.equal(reconcileWithChain({ ledger: ledgerWith(null), lane: lane(), laneKey: KEY, accrued, records: [] }).onChain, null);
+});

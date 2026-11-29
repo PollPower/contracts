@@ -10,11 +10,12 @@
 // Fix:
 //   * every such currentTime must also be recent: blockTimeLt(t + TIME_SKEW());
 //   * escrow-attestation freshness is checked against BLOCK time
-//     (blockTimeLt(attestationEpoch + tolerance)), and the KES obligations
-//     redeemed against each attestation accumulate
-//     (_escrowRedeemedByAttestation): trustFloat >= outstanding +
-//     redeemedSoFar + thisRedemption, so one attestation serves many
-//     redemptions but never more than its headroom;
+//     (blockTimeLt(attestationEpoch + tolerance)), and the EBT redeemed
+//     against each attestation epoch accumulates (_escrowRedeemedByEpoch,
+//     review 2026-11-29: in EBT, keyed on the epoch alone, capped at the
+//     attested outstanding; the float covers outstanding x rate, see
+//     escrow-units.test.mjs), so one attestation serves many redemptions but
+//     never more than it attested;
 //   * TIME_SKEW() covers the time between fixing currentTime and inclusion,
 //     which includes proving (5 min quiet, 15+ min busy): 3600 s;
 //   * escrow attestations: never older than the newest one already used
@@ -32,7 +33,7 @@
 //     legitimately be hours old by the time 2 of 3 rings have signed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExists, b32, padTag, RTlib, runtimePersistentHash } from '../parity/harness.mjs';
+import { buildExists, b32, RTlib } from '../parity/harness.mjs';
 import { settleWorld, SPLIT, T0 } from './settle-world.mjs';
 import { signOwnerAction } from './owner-signer.mjs';
 import { signMessage } from './machine-signer.mjs';
@@ -96,7 +97,7 @@ test('TS-M4: a council approval given hours before execution still executes', { 
 });
 
 // ------------------------------------------------------------------- redeem
-const ESC = (epoch) => ({ float: 1_000_000n, outstanding: 0n, epoch });
+const ESC = (epoch) => ({ float: 1_000_000n, outstanding: 1000n, epoch });
 const signEsc = (w, a) => signMessage(w.ebtMod.pureCircuits.escrowMessage(w.ebt.addressBytes, a.float, a.outstanding, a.epoch), w.keys.escrow.sk);
 const redeemKes = (w, a, sig, time, amount = 10n) => w.ebt.call('redeem',
   amount, b32(0x51), b32(0x52), 0n, TP, a.float, a.outstanding, a.epoch, sig, time);
@@ -121,41 +122,39 @@ test('TS-R1 (negative): an old escrow attestation cannot be made fresh by backda
   assert.equal(w.ebt.ledger()._totalRedeemed, 0n);
 });
 
-// KES rate 2, so redeeming 10 EBT is a KES obligation of 20.
-const attKeyOf = (a) => runtimePersistentHash([padTag('pp:ebt:v9:escrowUsed'), u128b(a.float), u128b(a.outstanding), u128b(a.epoch)]);
-const u128b = (x) => { const b = new Uint8Array(32); let v = x; for (let i = 0; i < 32; i++) { b[i] = Number(v & 0xffn); v >>= 8n; } return b; };
-
-test('TS-R2: one escrow attestation serves several redemptions, up to its headroom', { skip }, async () => {
+// Review 2026-11-29: the running total is EBT per attestation epoch, capped at
+// the attested outstanding (and the float covers outstanding x rate 2).
+test('TS-R2: one escrow attestation serves several redemptions, up to its outstanding', { skip }, async () => {
   const w = await funded();
-  const a = { float: 50n, outstanding: 0n, epoch: NOW };    // headroom 50 KES
+  const a = { float: 100n, outstanding: 25n, epoch: NOW };  // 25 EBT outstanding, 50 KES owed <= 100
   const sig = signEsc(w, a);
+  await redeemKes(w, a, sig, NOW);                          // 10
   await redeemKes(w, a, sig, NOW);                          // 20
-  await redeemKes(w, a, sig, NOW);                          // 40
-  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(a)), 40n);
-  // 40 + 20 > 50: refused, although the attestation alone (0 + 20 <= 50) would pass.
-  await assert.rejects(redeemKes(w, a, sig, NOW), /SOLVENCY_GUARD_FAILED/);
-  await redeemKes(w, a, sig, NOW, 5n);                      // 40 + 10 = 50: exactly the float
-  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(a)), 50n);
+  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW), 20n);
+  // 20 + 10 > 25: refused, although the float alone would pass.
+  await assert.rejects(redeemKes(w, a, sig, NOW), /ESCROW_OUTSTANDING_EXCEEDED/);
+  await redeemKes(w, a, sig, NOW, 5n);                      // 20 + 5 = 25: exactly the outstanding
+  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW), 25n);
   assert.equal(w.ebt.ledger()._totalRedeemed, 25n);
 });
 
-test('TS-R2b: a newer attestation carries its own running total', { skip }, async () => {
+test('TS-R2b: a newer attestation epoch carries its own running total', { skip }, async () => {
   const w = await funded();
-  const a = { float: 50n, outstanding: 0n, epoch: NOW };
+  const a = { float: 100n, outstanding: 25n, epoch: NOW };
   await redeemKes(w, a, signEsc(w, a), NOW);
   await redeemKes(w, a, signEsc(w, a), NOW);
-  // The attestor's next snapshot counts those 40 as outstanding.
+  // The attestor's next snapshot no longer counts the 20 redeemed.
   w.ebt.setTime(NOW + 60n);
-  const b = { float: 100n, outstanding: 40n, epoch: NOW + 60n };
-  await redeemKes(w, b, signEsc(w, b), NOW + 60n);          // 40 + 0 + 20 <= 100
-  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(b)), 20n);
-  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(a)), 40n);
+  const b = { float: 100n, outstanding: 30n, epoch: NOW + 60n };
+  await redeemKes(w, b, signEsc(w, b), NOW + 60n);
+  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW + 60n), 10n);
+  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW), 20n);
 });
 
 test('TS-R2c (negative): once a newer attestation is used, older ones are refused', { skip }, async () => {
   const w = await funded();
-  const a = { float: 1000n, outstanding: 0n, epoch: NOW };
-  const b = { float: 1000n, outstanding: 20n, epoch: NOW + 60n };
+  const a = { float: 10_000n, outstanding: 1000n, epoch: NOW };
+  const b = { float: 10_000n, outstanding: 990n, epoch: NOW + 60n };
   const sigA = signEsc(w, a);
   await redeemKes(w, a, sigA, NOW);
   w.ebt.setTime(NOW + 60n);

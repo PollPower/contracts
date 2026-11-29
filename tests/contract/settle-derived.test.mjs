@@ -162,21 +162,21 @@ test('SD-5-2: a lane registered for a future epoch does not block settles before
   const w = await settleWorld();
   await w.registerLane(laneFor(w));              // effective at 2; registry at 1
   await w.settle(10_000n);
-  const v = await w.tr.call('settleView', w.scheduleId, b32(0), b32(0), b32(0), b32(0));
+  const v = await w.tr.call('settleView', w.scheduleId, CLASS, b32(0), b32(0), b32(0), b32(0));
   assert.equal(v.laneTotalBps, 0n, 'pending, not live yet');
 });
 
 test('SD-5-3: settleView reports the epoch, liveness, live lane total and each lane\'s last change', { skip }, async () => {
   const { w, lane } = await laneWorld();
   const k = laneKeyOf(lane.scheduleId, lane.leviedBy, lane.laneKindByte);
-  const v = await w.tr.call('settleView', w.scheduleId, k, b32(0), b32(0), b32(0));
+  const v = await w.tr.call('settleView', w.scheduleId, CLASS, k, b32(0), b32(0), b32(0));
   assert.equal(v.epoch, 2n);
   assert.equal(v.scheduleLive, true);
   assert.equal(v.laneTotalBps, 300n);
   assert.equal(v.seq0, w.tr.ledger()._laneLastSeq.lookup(k));
   assert.equal(v.seq1, 0n);
   await w.retireLane(lane);
-  const v2 = await w.tr.call('settleView', w.scheduleId, k, b32(0), b32(0), b32(0));
+  const v2 = await w.tr.call('settleView', w.scheduleId, CLASS, k, b32(0), b32(0), b32(0));
   assert.equal(v2.laneTotalBps, 0n, 'a retired lane leaves the total at once');
   assert.ok(v2.seq0 > v.seq0);
 });
@@ -188,7 +188,7 @@ test('SD-5-4 (negative): one pending effective epoch per schedule at a time', { 
   await w.registerLane(laneFor(w, { leviedBy: b32(0x81) }));                   // same epoch 2: fine
   await w.advanceEpoch();
   await w.registerLane(laneFor(w, { leviedBy: b32(0x91), effectiveEpoch: 3n })); // epoch 2 is live now: fine
-  const v = await w.tr.call('settleView', w.scheduleId, b32(0), b32(0), b32(0), b32(0));
+  const v = await w.tr.call('settleView', w.scheduleId, CLASS, b32(0), b32(0), b32(0), b32(0));
   assert.equal(v.laneTotalBps, 600n);
 });
 

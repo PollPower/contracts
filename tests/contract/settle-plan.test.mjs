@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { buildExists } from '../parity/harness.mjs';
 import { settleWorld, CLASS, T0, SPLIT } from './settle-world.mjs';
 import { signSettle, chipHwId, sessionFrom16 } from './hat-signer.mjs';
+import { signMessage } from './machine-signer.mjs';
 import { planSettleArgs, slicesFor, liveLanes, classKeyOf, syncCheckAndPlan } from '../../tooling/settle/settle-plan.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
@@ -195,13 +196,36 @@ test('SP-11 (negative): the chain adapter refuses to open without the registry (
   await assert.rejects(createEbtSettleChain(/** @type {any} */ ({ providers: {}, ebtBuildDir: 'x', ebtAddress: 'ab', registryAddress: 'cd' })), /REGISTRY_GATE_REQUIRED/);
 });
 
-test('SP-12: a registry entry that changes nothing EBT mirrors (same-split retune) -> the gate syncs, re-checks and settles (the devnet pass flow)', { skip }, async () => {
+// Review 2026-11-29 (C): a retune of the chip's own class, even to the same
+// split, must now be re-mirrored (CLASS_MIRROR_STALE). A retune of ANOTHER
+// class is a registry entry that changes nothing this settle reads.
+async function retuneOtherClass(w, nonce, t) {
+  const P = w.trMod.pureCircuits;
+  const other = b32(0xc2);
+  w.tr.setTime(t);
+  const auth = P.retuneAuthHash(w.tr.addressBytes, w.scheduleId, other, SPLIT, 100n, w.tr.ledger()._currentEpoch, nonce, t);
+  await w.tr.call('retuneClass', w.scheduleId, other, SPLIT, 100n, w.operator.pk, signMessage(P.signerMessage(auth), w.operator.sk), nonce, t,
+    { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
+}
+
+test('SP-12: a registry entry that changes nothing this settle reads (another class\'s retune) -> the gate syncs, re-checks and settles (the devnet pass flow)', { skip }, async () => {
   const w = await settleWorld();
-  await w.retune(SPLIT, 100n, 2n, T0 + 7200n);
+  await retuneOtherClass(w, 2n, T0 + 7200n);
   const { f, s } = bundle(w, 10_000n, 15);
   const g = gate(w, f, s, () => w.sync());
   const args = await g.run();
   assert.equal(g.calls.sync, 1);
   assert.equal(w.ebt.ledger()._registryActionLogCountMirror, w.tr.ledger()._actionSeq);
   await w.ebt.call('settle', ...args);
+});
+
+test('SP-12b (negative): a same-split retune of the chip\'s class is refused until re-mirrored (CLASS_MIRROR_STALE)', { skip }, async () => {
+  const w = await settleWorld();
+  await w.retune(SPLIT, 100n, 2n, T0 + 7200n);
+  const { f, s } = bundle(w, 10_000n, 16);
+  const g = gate(w, f, s, () => w.sync());
+  await assert.rejects(g.run(), /CLASS_MIRROR_STALE/);
+  w.syncTree();
+  await w.mirrorClass(w.entries.length - 1, SPLIT, 100n, T0 + 7200n);
+  await w.ebt.call('settle', ...(await g.run()));
 });

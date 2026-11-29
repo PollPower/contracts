@@ -22,9 +22,9 @@ test('T02 KES redemption runs solvency guard; KWH sibling does not', () => {
   };
   const redeemer = nonZero32(0x61);
 
-  // KES leg: obligation = 100 * 100 = 10000; float must cover outstanding+that.
+  // KES leg (review 2026-11-29): the float covers outstanding 100 EBT x rate 100.
   const att = {
-    attestedTrustFloat: 10000n, attestedOutstandingEbt: 0n, attestationEpoch: 2_000_000n,
+    attestedTrustFloat: 10000n, attestedOutstandingEbt: 100n, attestationEpoch: 2_000_000n,
   };
   const attestationSig = makeEscrowAttestation(sc.escrowKey, att);
   sc.ebt.redeem({

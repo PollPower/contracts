@@ -62,8 +62,10 @@
 // (inclusion proof) and verifies it against `_registryActionLogRootMirror`
 // before touching the mirror. A fabricated LaneRecord hashes to a different
 // leaf and the proof-verify assert fails (design §3.4(c)). LANE_MIRROR_STALE
-// fires at settle when a mirrored lane's writeActionSeq falls outside a bounded
-// window of `_registryActionLogHeadSeqMirror` (design §3.3).
+// fires at settle when a mirrored lane's writeActionSeq is not the lane's last
+// change in the registry, and CLASS_MIRROR_STALE when the class mirror is not
+// at the class's last retune (both read live through TariffRegistry.settleView;
+// ultrareview #4, review 2026-11-29).
 //
 // The mirror-write circuits are PUBLIC (design §7.7): any honest actor can
 // repair the mirror. Auth is entirely on the event proof. The two trust-anchor
@@ -101,10 +103,12 @@ struct SettleView {
   scheduleLive: Boolean,
   laneTotalBps: Uint<32>,
   seq0: Uint<64>, seq1: Uint<64>, seq2: Uint<64>, seq3: Uint<64>,
+  classSeq: Uint<64>,   // review 2026-11-29 (C): the class's last retune
 }
 contract TariffRegistryAnchor {
   circuit actionLogAnchor(): ActionLogAnchor;
-  circuit settleView(scheduleId: Bytes<32>, k0: Bytes<32>, k1: Bytes<32>, k2: Bytes<32>, k3: Bytes<32>): SettleView;
+  circuit settleView(scheduleId: Bytes<32>, classPath: Bytes<32>,
+                     k0: Bytes<32>, k1: Bytes<32>, k2: Bytes<32>, k3: Bytes<32>): SettleView;
 }
 
 
@@ -252,8 +256,8 @@ struct LaneRecord {
 }
 
 // Mirror value: the raw LaneRecord + the registry action-seq it was written
-// from (design §7.2 MirroredLaneRecord). writeActionSeq drives the §3.3
-// LANE_MIRROR_STALE freshness check.
+// from (design §7.2 MirroredLaneRecord). settle requires writeActionSeq to be
+// the lane's last registry change (LANE_MIRROR_STALE).
 struct MirroredLaneRecord {
   record:         LaneRecord,
   writeActionSeq: Uint<64>,
@@ -380,10 +384,14 @@ export ledger _syncOfRoot: Map<Bytes<32>, Uint<64>>;
 // Escrow solvency-attestation signer (design §6.4). Rotated via a multisig
 // setter (same shape as meter-authority rotation).
 export ledger _escrowAttestorPubkey: JubjubPoint;   // WI16-C-1c
-// Ultrareview #3: KES obligations redeemed so far against each escrow attestation
-// (attestation key -> running total). The solvency guard counts them, so one
-// attestation serves many redemptions but never more than its headroom.
-export ledger _escrowRedeemedByAttestation: Map<Bytes<32>, Uint<128>>;
+// Review 2026-11-29 (#2): the council proposal time of the attestor rotation
+// last applied; an older approved rotation is refused (COUNCIL_ACTION_OUT_OF_ORDER).
+export ledger _escrowAttestorSetAt: Uint<64>;
+// Ultrareview #3, review 2026-11-29 (#1): EBT redeemed so far against each
+// escrow attestation epoch (attestationEpoch -> running total, EBT base units).
+// Keyed on the epoch alone: every attestation of one epoch shares it, and it
+// never exceeds that epoch's attested outstanding EBT.
+export ledger _escrowRedeemedByEpoch: Map<Uint<64>, Uint<128>>;
 // Same layout as ebt-v8 (deferred redeem is vk-inserted from the full build).
 export ledger _latestEscrowEpoch: Uint<64>;
 export ledger _kesRedemptionRate: Uint<64>;
@@ -844,10 +852,10 @@ export circuit revokeProducerOwnership(
 // a ledger 9 cross-contract call; nobody chooses the root. The registry's log
 // is append-only, so its count never goes back and the root only changes when
 // the count grows: a registry that regresses or rewrites its root at the same
-// count is refused (belt and braces; the real registry cannot do either). The
-// head for the LANE_MIRROR_STALE window is the latest entry (count - 1), so
-// syncing can make an old lane mirror stale only because the registry really
-// did change. Replaces the owner-signed mirrorActionLogRoot and the
+// count is refused (belt and braces; the real registry cannot do either). The head
+// (count - 1) is kept for getRegistryActionLogHeadSeq (diagnostics, the SD2
+// deploy smoke test); settle's freshness checks do not use it, they read the
+// registry live (settleView). Replaces the owner-signed mirrorActionLogRoot and the
 // proof-gated mirrorActionLogHead.
 export circuit syncRegistryRoot(): [] {
   const a = _registry.actionLogAnchor();
@@ -1064,9 +1072,12 @@ export circuit settle(
 
   // 8b. LIVE REGISTRY READ (ultrareview #7/#4/#5): the current epoch, schedule
   // liveness at it, the schedule's live lane total, and each lane's last change.
-  const view = _registry.settleView(scheduleId, disclose(key0), disclose(key1), disclose(key2), disclose(key3));
+  const view = _registry.settleView(scheduleId, classPath, disclose(key0), disclose(key1), disclose(key2), disclose(key3));
   const epoch = view.epoch;
   assert(view.scheduleLive, "SCHEDULE_NOT_LIVE");
+  // Review 2026-11-29 (C): the class mirror is at the class's last retune
+  // (retry-later: re-mirror the retune).
+  assert(_mirrorSeq.lookup(disclose(cKey)) == view.classSeq, "CLASS_MIRROR_STALE");
   assert(!pop0 || m0.writeActionSeq == view.seq0, "LANE_MIRROR_STALE");
   assert(!pop1 || m1.writeActionSeq == view.seq1, "LANE_MIRROR_STALE");
   assert(!pop2 || m2.writeActionSeq == view.seq2, "LANE_MIRROR_STALE");

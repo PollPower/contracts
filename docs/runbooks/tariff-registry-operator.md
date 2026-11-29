@@ -20,3 +20,19 @@ schedule with `statutoryTotalBps` = the new live lane total (the producer
 share absorbs the difference), (2) `syncRegistryRoot` on EBT, then mirror the
 lane change(s) and each class retune (`mirrorRegisterLane` / `mirrorRetireLane`,
 `mirrorClassStatutoryTotal`). Settles resume class by class as each mirror lands.
+
+## Every retune: re-mirror it before that class settles again
+
+EBT settle requires the class mirror to be at the class's last retune
+(`CLASS_MIRROR_STALE`, retry-later; review 2026-11-29), rate-only retunes
+included. After a `retuneClass`, `syncRegistryRoot` on EBT and run
+`mirrorClassStatutoryTotal` for that retune; settles for the class wait until
+then.
+
+## Council actions run in proposal order
+
+`setValidator`, `setNationalContext`, `registerLane` and `retireLane` refuse
+an approval whose `currentTime` (the proposal time) is not after the last one
+applied to the same setting or lane (`COUNCIL_ACTION_OUT_OF_ORDER`). Execute
+approved actions oldest first; once a newer one has run, an older approved
+one can never run and needs a fresh proposal.

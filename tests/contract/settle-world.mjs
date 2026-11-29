@@ -230,8 +230,14 @@ export async function settleWorld(opts = {}) {
     return { divAmt, producerAmt, chip, fields };
   };
 
+  // Review 2026-11-29: a lane's changes run in proposal-time order
+  // (COUNCIL_ACTION_OUT_OF_ORDER), so the helpers default to strictly
+  // increasing times, below T0 (the registry's block time is at least T0).
+  let laneT = T0 - 1000n;
+  const nextLaneT = (t) => (laneT = t ?? laneT + 1n);
   /** Registers a lane in the registry (council-approved), syncs EBT's root; returns the entry seq. */
-  const registerLane = async (l, t = T0) => {
+  const registerLane = async (l, t0) => {
+    const t = nextLaneT(t0);
     const { registerLaneActionHash } = await import('../../tooling/tariff/lane.mjs');
     await approve(registerLaneActionHash(tr.addressBytes, l, tr.ledger()._currentEpoch, t));
     await tr.call('registerLane', ...laneArgs(l), charterProof, t);
@@ -240,7 +246,8 @@ export async function settleWorld(opts = {}) {
     return entries.length - 1;
   };
   /** Retires a lane in the registry (council-approved), syncs EBT's root; returns the entry seq. */
-  const retireLane = async (l, t = T0) => {
+  const retireLane = async (l, t0) => {
+    const t = nextLaneT(t0);
     const h = runtimePersistentHash([padTag('pp:tariff:v1:retireLane'), tr.addressBytes, l.scheduleId, l.leviedBy,
       le32(l.laneKindByte), le32(tr.ledger()._currentEpoch), le32(t)]);
     await approve(h);

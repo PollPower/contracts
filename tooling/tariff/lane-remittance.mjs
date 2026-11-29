@@ -10,7 +10,9 @@
 // laneAccrual recomputes what the lane has accrued from the public settle
 // events with the contract's own apportionment (largest remainder over the
 // class split + lanes); reconcile() reports accrued / remitted / outstanding
-// and refuses a log that claims more than accrued.
+// and refuses a log that claims more than accrued. reconcileWithChain() also
+// reads EBT's _offchainRemitAccrued and refuses if it disagrees with the
+// recompute (review 2026-11-29).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,6 +70,32 @@ export function laneAccrual({ events, bps, laneIndex }) {
   const vec = [bps.producer, bps.ops, bps.ld, bps.dao, ...bps.lanes];
   const byEvent = [...events].sort((a, b) => a.id - b.id).map((e) => ({ id: e.id, lane: slicesFor(BigInt(e.amount), vec)[4 + laneIndex] }));
   return { byEvent, total: byEvent.reduce((s, e) => s + e.lane, 0n), throughEventId: byEvent.at(-1)?.id ?? -1 };
+}
+
+/**
+ * Review 2026-11-29 (#4): reconcile against the chain. EBT's
+ * _offchainRemitAccrued[laneKey] is the cumulative off-chain slice of every
+ * settle (lanes with remittanceMode != 1; VNEXT-DESIGN 2.3a). It must equal the
+ * recompute from settle events, or the event list is incomplete (indexer lag,
+ * a missed event) or the apportionment differs: refused (ACCRUAL_MISMATCH). A
+ * mode-1 lane is minted on chain and must have no entry there; it reconciles
+ * on the recompute (onChain: null).
+ * @param {{ ledger: any, lane: { remittanceMode: bigint|number }, laneKey: Uint8Array,
+ *           accrued: { total: bigint, throughEventId: number }, records: any[] }} p
+ */
+export function reconcileWithChain({ ledger, lane, laneKey, accrued, records }) {
+  const m = ledger._offchainRemitAccrued;
+  const onChain = m.member(laneKey) ? BigInt(m.lookup(laneKey)) : null;
+  if (BigInt(lane.remittanceMode) === 1n) {
+    if (onChain !== null) throw new Error(`ACCRUAL_MISMATCH: on-chain-remit lane has ${onChain} in _offchainRemitAccrued`);
+    return { ...reconcile({ accrued, records }), onChain: null };
+  }
+  const chain = onChain ?? 0n;
+  if (chain !== accrued.total) {
+    throw new Error(`ACCRUAL_MISMATCH: _offchainRemitAccrued has ${chain}, the settle events recompute to ${accrued.total} `
+      + `(through event ${accrued.throughEventId}); refusing to reconcile`);
+  }
+  return { ...reconcile({ accrued: { total: chain, throughEventId: accrued.throughEventId }, records }), onChain: chain };
 }
 
 /** Accrued vs remitted for one lane; refuses a log claiming more than accrued. */

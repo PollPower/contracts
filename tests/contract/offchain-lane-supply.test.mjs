@@ -104,3 +104,26 @@ test('LN-8-3: supply equals minted + still-to-mint protocol slices after settles
   const toMint = L._pendingOps + L._pendingDao + (L._dividendAccrued - L._dividendMinted);
   assert.equal(L._totalSupply, minted + toMint);
 });
+
+// Review 2026-11-29 (#4): lane-remittance reconciliation reads this map.
+test('LN-8-4: reconciliation agrees with _offchainRemitAccrued on the real contract, and refuses a missing event', { skip }, async () => {
+  const { laneAccrual, reconcileWithChain } = await import('../../tooling/tariff/lane-remittance.mjs');
+  const { w, offChain } = await world();
+  const events = [];
+  let bps;
+  for (const [amount, n] of [[10_000n, 1], [5_000n, 2]]) {
+    const args = settleArgs(w, amount, n);
+    await w.ebt.call('settle', ...args);
+    events.push({ id: n, amount });
+    // The plan's order: [producer, ops, ld, dao] at 16..19, lanes by slot (leviedBy at 13).
+    const slots = args[13].map((lb, i) => ({ lb, i })).filter(({ lb }) => lb[0] !== 0);
+    bps = { producer: args[16], ops: args[17], ld: args[18], dao: args[19],
+      lanes: slots.map(({ lb }) => (lb[0] === 0x71 ? 300n : 200n)), index: slots.findIndex(({ lb }) => lb[0] === 0x81) };
+  }
+  const accrued = laneAccrual({ events, bps, laneIndex: bps.index });
+  const r = reconcileWithChain({ ledger: w.ebt.ledger(), lane: offChain, laneKey: laneKey(offChain), accrued, records: [] });
+  assert.equal(r.onChain, 300n);
+  assert.equal(r.outstanding, 300n);
+  const partial = laneAccrual({ events: events.slice(1), bps, laneIndex: bps.index });
+  assert.throws(() => reconcileWithChain({ ledger: w.ebt.ledger(), lane: offChain, laneKey: laneKey(offChain), accrued: partial, records: [] }), /ACCRUAL_MISMATCH/);
+});

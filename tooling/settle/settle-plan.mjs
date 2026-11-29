@@ -36,6 +36,12 @@ const SPLIT_FIELDS = ['producerShareBps', 'ldShareBps', 'opsShareBps', 'daoShare
 const LANE_FIELDS = ['bpsShare', 'remitAddress', 'retiredEpoch', 'effectiveEpoch', 'remittanceMode'];
 const same = (/** @type {any} */ a, /** @type {any} */ b) => (a instanceof Uint8Array ? eq(a, b) : toBig(a) === toBig(b));
 
+const V4 = new RT.CompactTypeVector(4, new RT.CompactTypeBytes(32));
+const le32 = (/** @type {bigint} */ n) => { const b = new Uint8Array(32); let x = n; for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
+/** laneKey(scheduleId, leviedBy, kind), the same in TariffRegistry and EBT. */
+export const laneKeyOf = (/** @type {Uint8Array} */ scheduleId, /** @type {Uint8Array} */ leviedBy, /** @type {bigint} */ kind) =>
+  RT.persistentHash(V4, [pad32('pp:tariff:v1:laneKey'), scheduleId, leviedBy, le32(kind)]);
+
 /** TariffRegistry's classSplitKey(scheduleId, classPath) (its own tag, not EBT's). */
 export const registryClassKeyOf = (/** @type {Uint8Array} */ scheduleId, /** @type {Uint8Array} */ classPath) =>
   RT.persistentHash(V3, [pad32('pp:tariff:v1:classSplitKey'), scheduleId, classPath]);
@@ -53,6 +59,12 @@ export function assertMirrorsCurrent(/** @type {any} */ L, /** @type {any} */ R,
     const ck = classKeyOf(scheduleId, classPath);
     const mir = L._classSplitMirror.member(ck) ? L._classSplitMirror.lookup(ck) : null;
     if (!mir || SPLIT_FIELDS.some((k) => !same(reg[k], mir[k]))) throw new Error('CLASS_MIRROR_BEHIND: the class split in EBT differs from the TariffRegistry; re-mirror it (mirrorClassStatutoryTotal) before settling');
+    // Review 2026-11-29 (C): a rate-only retune too (settle refuses it as CLASS_MIRROR_STALE).
+    const rate = L._classRateMirror.member(ck) ? L._classRateMirror.lookup(ck) : null;
+    if (rate === null || toBig(rate) !== toBig(R._classEntries.lookup(rk).rateFiatPerKwh)) throw new Error('CLASS_MIRROR_BEHIND: the class rate in EBT differs from the TariffRegistry; re-mirror the retune (mirrorClassStatutoryTotal) before settling');
+    const last = R._classLastSeq.member(rk) ? toBig(R._classLastSeq.lookup(rk)) : 0n;
+    const at = L._mirrorSeq.member(ck) ? toBig(L._mirrorSeq.lookup(ck)) : -1n;
+    if (at !== last) throw new Error('CLASS_MIRROR_STALE: the class was retuned in the registry since it was mirrored; re-mirror the retune and retry');
   }
   const mirrored = [...L._registeredLanesMirror].map(([, m]) => m.record);
   for (const [, rec] of R._registeredLanes) {
@@ -75,8 +87,11 @@ export function assertScheduleLive(/** @type {any} */ R, /** @type {Uint8Array} 
  * and the chosen lanes are all of the schedule's live lanes.
  */
 export function assertLanesCurrent(/** @type {any} */ L, /** @type {any} */ R, /** @type {Uint8Array} */ scheduleId, /** @type {any[]} */ lanes, /** @type {bigint} */ laneTotal, /** @type {bigint} */ epoch) {
+  // Matched by laneKey (review 2026-11-29, B): each ledger read builds new
+  // record objects, so identity (r === m.record) never matched.
+  const chosen = lanes.map((r) => laneKeyOf(r.scheduleId, r.leviedBy, toBig(r.laneKindByte)));
   for (const [k, m] of L._registeredLanesMirror) {
-    if (!lanes.some((r) => r === m.record)) continue;
+    if (!chosen.some((c) => eq(c, k))) continue;
     const last = R._laneLastSeq.member(k) ? toBig(R._laneLastSeq.lookup(k)) : 0n;
     if (toBig(m.writeActionSeq) !== last) throw new Error('LANE_MIRROR_STALE: a lane changed in the registry since it was mirrored; re-mirror it and retry');
   }
@@ -126,6 +141,17 @@ export const hatSigOf = (/** @type {any} */ s) => ({ announcement: { x: toBig(s.
  * plan reads the same values to choose the lanes and slices.
  */
 export function planSettleArgs(p) {
+  return planSettle(p).args;
+}
+
+/**
+ * planSettleArgs plus the planned split by name (review 2026-11-29, A): callers
+ * read the slices from here, never from argument positions.
+ * @param {any} p as planSettleArgs
+ * @returns {{ args: any[], split: { producer: bigint, ops: bigint, ld: bigint, dao: bigint, lanes: bigint[] },
+ *             bps: { producer: bigint, ops: bigint, ld: bigint, dao: bigint, lanes: bigint[] } }}
+ */
+export function planSettle(p) {
   const L = p.ledger;
   if (!L._chips.member(p.chip.chipPubkey)) throw new Error('CHIP_NOT_REGISTERED: refusing before submit');
   const chipRec = L._chips.lookup(p.chip.chipPubkey);
@@ -153,17 +179,23 @@ export function planSettleArgs(p) {
   const [producerAmt, opsAmt, divAmt, daoAmt, ...laneAmts] = slicesFor(amount, [producer, ops, ld, dao, ...lanes.map((r) => toBig(r.bpsShare))]);
   const slot = (/** @type {number} */ i) => lanes[i];
   const f = p.fields;
-  return [
+  const lanesBy4 = [0, 1, 2, 3].map((i) => laneAmts[i] ?? 0n);
+  const args = [
     f.sessionID, amount, f.producerKey, f.producerAddr, f.meterKeyHash,
     f.chipHwId, toBig(f.chipSessionUwh), toBig(f.chipUptimeMs), toBig(f.chipNonce),
     p.chip.chipPubkey, p.chip.chipSigR, p.chip.chipSigS, hatSigOf(p.chip.hatSig),
     [0, 1, 2, 3].map((i) => slot(i)?.leviedBy ?? ZERO),
     [0, 1, 2, 3].map((i) => (slot(i) ? toBig(slot(i).laneKindByte) : 0n)),
-    [0, 1, 2, 3].map((i) => laneAmts[i] ?? 0n),
+    lanesBy4,
     producer, ops, ld, dao,
     producerAmt, opsAmt, divAmt, daoAmt,
     p.currentTime,
   ];
+  return {
+    args,
+    split: { producer: producerAmt, ops: opsAmt, ld: divAmt, dao: daoAmt, lanes: lanesBy4 },
+    bps: { producer, ops, ld, dao, lanes: lanes.map((r) => toBig(r.bpsShare)) },
+  };
 }
 
 /**
@@ -178,7 +210,16 @@ export function planSettleArgs(p) {
  *           log?: { log: Function }, plan: any }} o  `plan`: planSettleArgs' input without the ledgers
  * @returns {Promise<any[]>} settle's arguments
  */
-export async function syncCheckAndPlan({ readEbt, readRegistry, sync, log = console, plan }) {
+export async function syncCheckAndPlan(/** @type {any} */ o) {
+  return (await syncCheckAndPlanSettle(o)).args;
+}
+
+/**
+ * syncCheckAndPlan, returning planSettle's { args, split, bps }.
+ * @param {{ readEbt: () => Promise<any>, readRegistry: () => Promise<any>, sync: () => Promise<unknown>,
+ *           log?: { log: Function }, plan: any }} o
+ */
+export async function syncCheckAndPlanSettle({ readEbt, readRegistry, sync, log = console, plan }) {
   let R = await readRegistry();
   let L = await readEbt();
   if (toBig(R._actionSeq) > toBig(L._registryActionLogCountMirror)) {
@@ -187,5 +228,5 @@ export async function syncCheckAndPlan({ readEbt, readRegistry, sync, log = cons
     R = await readRegistry();
     L = await readEbt();
   }
-  return planSettleArgs({ ...plan, ledger: L, registryLedger: R });
+  return planSettle({ ...plan, ledger: L, registryLedger: R });
 }

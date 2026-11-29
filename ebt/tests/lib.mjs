@@ -167,7 +167,8 @@ export class EBT {
     this._lastReissueTime = 0n;
     this._redemptionCount = 0n;
     this._redemptionLog = new Map();
-    this._escrowRedeemedByAttestation = new Map();   // ultrareview #3: attKey -> KES redeemed
+    this._escrowRedeemedByEpoch = new Map();          // review 2026-11-29: attestationEpoch -> EBT redeemed
+    this._escrowAttestorSetAt = 0n;                   // review 2026-11-29: proposal time of the last rotation
     this._latestEscrowEpoch = 0n;                     // newest attestationEpoch accepted
     this._kesRedemptionRate = 0n;                     // ultrareview #2: council-set KES per EBT
 
@@ -184,6 +185,7 @@ export class EBT {
     this._registeredLanesMirror = new Map();        // keyHex -> {record, writeActionSeq}
     this._classStatutoryTotalBpsMirror = new Map(); // keyHex -> number
     this._classRateMirror = new Map();              // ultrareview #6(a): keyHex -> rateFiatPerKwh
+    this._classMirrorSeq = new Map();               // review 2026-11-29 (C): keyHex -> retune seq mirrored
     this._scheduleLiveMirror = new Map();           // sidHex -> bool
     // Fix #5: the root is read from the registry (syncRegistryRoot); empty until the first sync.
     this._registry = registry;
@@ -286,7 +288,10 @@ export class EBT {
     if (!this.multisigSignatureValid(payload, this._multisigAuthority)) {
       revert('setEscrowAttestor: multisig signature invalid');
     }
+    // Review 2026-11-29 (#2): never an older approved rotation after a newer one.
+    if (!(BigInt(currentTime) > this._escrowAttestorSetAt)) revert('COUNCIL_ACTION_OUT_OF_ORDER');
     this._escrowAttestorPubkey = Buffer.from(newEscrowAttestor);
+    this._escrowAttestorSetAt = BigInt(currentTime);
   }
 
   // ---------------------------- execOwnerOp (mirror) -----------------------
@@ -340,6 +345,7 @@ export class EBT {
     const cKey = classKey(scheduleId, classPath);
     this._classStatutoryTotalBpsMirror.set(toHex(cKey), Number(split.statutoryTotalBps));
     this._classRateMirror.set(toHex(cKey), BigInt(rateFiatPerKwh));
+    this._classMirrorSeq.set(toHex(cKey), BigInt(proof.actionSeq));
   }
 
   // ---------------------------- read helpers -------------------------------
@@ -432,9 +438,11 @@ export class EBT {
     const pop = ms.map(m => !bufEq(m.record.scheduleId, zeroBuf));
 
     // 8b. LIVE REGISTRY READ (settleView): epoch, liveness, lane total, last changes.
-    const view = this._registry.settleView(scheduleId, keys);
+    const view = this._registry.settleView(scheduleId, keys, classPath);
     const liveEpoch = view.epoch;
     if (!view.scheduleLive) revert('SCHEDULE_NOT_LIVE');
+    // Review 2026-11-29 (C): the class mirror is at the class's last retune.
+    if ((this._classMirrorSeq.get(toHex(cKey)) ?? -1n) !== BigInt(view.classSeq)) revert('CLASS_MIRROR_STALE');
     for (let i = 0; i < 4; i++) {
       if (pop[i] && BigInt(ms[i].writeActionSeq) !== BigInt(view.seqs[i])) revert('LANE_MIRROR_STALE');
     }
@@ -593,14 +601,14 @@ export class EBT {
       if (!(blockNow < BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE)) {
         revert('ESCROW_ATTESTATION_STALE');
       }
-      const attKey = toHex(attHash);
-      const redeemedSoFar = this._escrowRedeemedByAttestation.get(attKey) ?? 0n;
-      const kesObligation = BigInt(amount) * rate;   // ultrareview #2: council rate
-      const redeemedAfter = redeemedSoFar + kesObligation;
-      const required = BigInt(attestedOutstandingEbt) + redeemedAfter;
-      if (!(BigInt(attestedTrustFloat) >= required)) revert('SOLVENCY_GUARD_FAILED');
-      this._escrowRedeemedByAttestation.set(attKey, redeemedAfter);
-      this._latestEscrowEpoch = BigInt(attestationEpoch);
+      // Review 2026-11-29 (#1): the float (KES) covers outstanding EBT x rate;
+      // EBT redeemed per attestation epoch never exceeds its outstanding.
+      if (!(BigInt(attestedTrustFloat) >= BigInt(attestedOutstandingEbt) * rate)) revert('SOLVENCY_GUARD_FAILED');
+      const ep = BigInt(attestationEpoch);
+      const redeemedAfter = (this._escrowRedeemedByEpoch.get(ep) ?? 0n) + BigInt(amount);
+      if (redeemedAfter > BigInt(attestedOutstandingEbt)) revert('ESCROW_OUTSTANDING_EXCEEDED');
+      this._escrowRedeemedByEpoch.set(ep, redeemedAfter);
+      this._latestEscrowEpoch = ep;
     }
 
     this._poolBalance -= BigInt(amount);

@@ -193,9 +193,11 @@ ever lowers or resets it. Those slices are not minted and not counted in
 the source that off-chain remittance reconciliation reads: outstanding for a
 lane = `_offchainRemitAccrued[laneKey]` − the sum of the lane's recorded
 remittances (the hash-chained log in `tooling/tariff/lane-remittance.mjs`).
-Remittances are never written back on chain. Open: the reconciliation tool
-still recomputes the accrual from settle events (`laneAccrual`); it should
-read this map and refuse if the two disagree.
+Remittances are never written back on chain. `reconcileWithChain` in that
+tool reads this map, recomputes the accrual from the settle events
+(`laneAccrual`) and refuses (`ACCRUAL_MISMATCH`) if the two disagree, e.g. a
+settle event the indexer has not delivered yet. A mode-1 lane (minted on
+chain) must have no entry here.
 
 ### 2.4 Modified from v7.4.2
 
@@ -805,6 +807,21 @@ circuit redeem(
      // and:
      //   attestationEpoch >= currentTime - CAL_ESCROW_STALE_TOLERANCE
      //     // else: ESCROW_ATTESTATION_STALE
+     //
+     // AS BUILT (ultrareview #2/#3, review 2026-11-29). attestedOutstandingEbt
+     // is in EBT and the float in KES, so the guard above mixed units. Now:
+     //   rate = _kesRedemptionRate (council-set; KES_RATE_NOT_SET if 0)
+     //   attestedTrustFloat >= attestedOutstandingEbt * rate
+     //     // else SOLVENCY_GUARD_FAILED. The coins being redeemed were part
+     //     // of what was outstanding at attestation time: nothing is added.
+     //   _escrowRedeemedByEpoch[attestationEpoch] + amount <= attestedOutstandingEbt
+     //     // else ESCROW_OUTSTANDING_EXCEEDED. EBT; keyed on the epoch alone,
+     //     // so attestations sharing an epoch share one running total.
+     //   attestationEpoch >= _latestEscrowEpoch   // ESCROW_ATTESTATION_SUPERSEDED
+     //   block time in [attestationEpoch, attestationEpoch + tolerance)
+     //     // ESCROW_ATTESTATION_FUTURE / ESCROW_ATTESTATION_STALE
+     // The attestor's message is unchanged; its next snapshot reports the
+     // outstanding EBT after the redemptions so far.
 
 6. BURN
    sendUnshielded(color, amount, BURN_SINK);

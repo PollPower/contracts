@@ -297,7 +297,7 @@ test('C1c-EBT-RC5 (negative): an executed approval cannot be replayed', { skip }
 
 // ---------------------------------------------------------------- redeem ---
 
-const ESC = { float: 1_000_000n, outstanding: 0n, epoch: NOW };
+const ESC = { float: 1_000_000n, outstanding: 1000n, epoch: NOW };
 const escrowMsg = (mod, target, a = ESC) =>
   mod.pureCircuits.escrowMessage(target.addressBytes, a.float, a.outstanding, a.epoch);
 const redeemKes = (c, sig, a = ESC, time = NOW, amount = 10n) => c.call('redeem',

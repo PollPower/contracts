@@ -37,7 +37,7 @@ async function world() {
   return w;   // supply 1000, EBT itself holds no EBT
 }
 const signEsc = (w, a) => signMessage(w.ebtMod.pureCircuits.escrowMessage(w.ebt.addressBytes, a.float, a.outstanding, a.epoch), w.keys.escrow.sk);
-const ESC = { float: 1_000_000n, outstanding: 0n, epoch: NOW };
+const ESC = { float: 1_000_000n, outstanding: 1000n, epoch: NOW };
 const redeem = (w, { amount = 10n, kind = 0n, fiat = 2n, a = ESC } = {}) => w.ebt.call('redeem',
   amount, b32(0x51), b32(0x52), kind, TP(fiat), a.float, a.outstanding, a.epoch, signEsc(w, a), NOW);
 const ebtToken = (w) => ({ tag: 'unshielded', raw: RTlib.rawTokenType(padTag('pollpower:ebt:v8:epoch1'), w.ebt.address) });
@@ -73,10 +73,12 @@ test('RB-1-3 (guard): no EBT circuit sends unshielded tokens (redeemed EBT stays
 test('RB-2-1 (negative): a KES redemption is priced at the council rate, not the caller\'s fiatValueAtMint', { skip }, async () => {
   const w = await world();
   await w.setKesRate(2n, NOW);
-  const tight = { float: 15n, outstanding: 0n, epoch: NOW };   // room for 15 KES
-  // 10 EBT x rate 2 = 20 > 15, though the caller claims fiatValueAtMint 1 (10 <= 15).
+  // Review 2026-11-29: the float covers the outstanding EBT at the rate.
+  const tight = { float: 15n, outstanding: 10n, epoch: NOW };   // 10 EBT x 2 = 20 KES owed > 15
+  // Refused, though the caller claims fiatValueAtMint 1 (10 x 1 = 10 <= 15).
   await assert.rejects(redeem(w, { amount: 10n, fiat: 1n, a: tight }), /SOLVENCY_GUARD_FAILED/);
-  await redeem(w, { amount: 7n, fiat: 1_000_000n, a: tight });  // 7 x 2 = 14: fine, whatever the claim
+  const enough = { float: 20n, outstanding: 10n, epoch: NOW };
+  await redeem(w, { amount: 7n, fiat: 1_000_000n, a: enough });  // 10 x 2 = 20: fine, whatever the claim
   const e = w.ebt.ledger()._redemptionLog.lookup(0n);
   assert.equal(e.kesRate, 2n);
 });
