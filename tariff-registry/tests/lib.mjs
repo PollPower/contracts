@@ -27,7 +27,7 @@ import { createHash, sign, verify, generateKeyPairSync, randomBytes } from 'node
 
 export const CHARTER_DEPTH = 12;
 export const RETUNE_MIN_INTERVAL_S = 60n;
-export const TIME_SKEW = 300n;   // ultrareview #3 (tariff-registry-v1 TIME_SKEW())
+export const TIME_SKEW = 3600n;   // ultrareview #3 (tariff-registry-v1 TIME_SKEW())
 // WI-13.1: resolveLanes batch width = the Kenya statutory stack
 // (VAT + REP + EPRA + WARMA = 4). There is NO per-schedule lane cap; this
 // width is a WI-14 settle-circuit capacity constraint, mirrored here so

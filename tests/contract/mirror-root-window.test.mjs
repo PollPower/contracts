@@ -23,7 +23,7 @@ const split = (k) => ({ ...SPLIT, producerShareBps: SPLIT.producerShareBps - Big
 
 /** A registry append (retune k, nonce k+1) followed by a permissionless sync. */
 async function appendAndSync(w, k) {
-  const at = T0 + 400n * BigInt(k);   // > retune cooldown (60 s) + TIME_SKEW (300 s)
+  const at = T0 + 4000n * BigInt(k);  // > retune cooldown (60 s) + TIME_SKEW (3600 s)
   await w.retune(split(k), 100n, BigInt(k + 1), at);
   w.syncTree();
   await w.sync();

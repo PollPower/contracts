@@ -101,7 +101,7 @@ function assertSliceOnPolicy(amt, amount, bps) {
 // Ultrareview #10: accepted against any root in the recent-sync window
 // (ebt-v8 REGISTRY_ROOT_WINDOW); `recentRoots` is a Set of hex roots.
 export const REGISTRY_ROOT_WINDOW = 8;
-export const TIME_SKEW = 300n;   // ultrareview #3 (ebt-v8 TIME_SKEW())
+export const TIME_SKEW = 3600n;   // ultrareview #3 (ebt-v8 TIME_SKEW())
 function verifyEventProof(entry, proof, recentRoots) {
   if (!bufEq(entry.payloadHash, proof.payloadHash)) revert('EVENT_PROOF_INVALID');
   const recon = reconstructActionLogRoot(proof.payloadHash, proof.siblings, proof.pathBits);
@@ -167,7 +167,7 @@ export class EBT {
     this._lastReissueTime = 0n;
     this._redemptionCount = 0n;
     this._redemptionLog = new Map();
-    this._usedEscrowAttestations = new Set();   // ultrareview #3
+    this._escrowRedeemedByAttestation = new Map();   // ultrareview #3: attKey -> KES redeemed
 
     this._pendingOps = 0n;
     this._pendingDiv = 0n;
@@ -565,17 +565,18 @@ export class EBT {
       if (!signatureValid(this._escrowAttestorPubkey, attHash, attestationSig)) {
         revert('ESCROW_ATTESTATION_SIG_INVALID');
       }
-      // Ultrareview #3: against block time, and each attestation once.
+      // Ultrareview #3: against block time; redemptions per attestation accumulate.
       if (blockNow < BigInt(attestationEpoch)) revert('ESCROW_ATTESTATION_FUTURE');
       if (!(blockNow < BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE)) {
         revert('ESCROW_ATTESTATION_STALE');
       }
-      const used = toHex(attHash);
-      if (this._usedEscrowAttestations.has(used)) revert('ESCROW_ATTESTATION_USED');
-      this._usedEscrowAttestations.add(used);
+      const attKey = toHex(attHash);
+      const redeemedSoFar = this._escrowRedeemedByAttestation.get(attKey) ?? 0n;
       const kesObligation = BigInt(amount) * BigInt(tariffPath.fiatValueAtMint);
-      const required = BigInt(attestedOutstandingEbt) + kesObligation;
+      const redeemedAfter = redeemedSoFar + kesObligation;
+      const required = BigInt(attestedOutstandingEbt) + redeemedAfter;
       if (!(BigInt(attestedTrustFloat) >= required)) revert('SOLVENCY_GUARD_FAILED');
+      this._escrowRedeemedByAttestation.set(attKey, redeemedAfter);
     }
 
     this._poolBalance -= BigInt(amount);

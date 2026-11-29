@@ -118,8 +118,13 @@ pure circuit CAL_ESCROW_STALE_TOLERANCE(): Uint<64> { return 3600 as Uint<64>; }
 
 // Ultrareview #3: how old a caller-supplied time may be (seconds) where it is a
 // freshness or cooldown reference (redeem, manualReissue executedAt). Must match
-// TariffRegistry's TIME_SKEW(). TODO(calibration): Garrett. 300 s is a scaffold.
-pure circuit TIME_SKEW(): Uint<64> { return 300 as Uint<64>; }
+// TariffRegistry's TIME_SKEW(). The time is fixed when the caller signs, before
+// proving, so this covers prove + balance + submit + inclusion on a busy host
+// (proving alone: ~5 min quiet, 15+ min busy) plus one re-prove after a failed
+// submission, with margin: 3600 s. Cost: a stored time may be up to an hour old,
+// and cooldowns run up to TIME_SKEW() past their nominal length.
+// TODO(calibration): Garrett.
+pure circuit TIME_SKEW(): Uint<64> { return 3600 as Uint<64>; }
 
 // CAL-2 — fiatValueAtMint sanity band (WI-06 CAL-2). Scaffold floor/ceil.
 // TODO(calibration): CAL-2 — bounds fiatValueAtMint at settle and redeem.
@@ -358,8 +363,10 @@ export ledger _syncOfRoot: Map<Bytes<32>, Uint<64>>;
 // Escrow solvency-attestation signer (design §6.4). Rotated via a multisig
 // setter (same shape as meter-authority rotation).
 export ledger _escrowAttestorPubkey: JubjubPoint;   // WI16-C-1c
-// Ultrareview #3: escrow attestations already used by a redemption (one use each).
-export ledger _usedEscrowAttestations: Set<Bytes<32>>;
+// Ultrareview #3: KES obligations redeemed so far against each escrow attestation
+// (attestation key -> running total). The solvency guard counts them, so one
+// attestation serves many redemptions but never more than its headroom.
+export ledger _escrowRedeemedByAttestation: Map<Bytes<32>, Uint<128>>;
 
 // settle audit log carrying per-coin TariffPath (design §2.3 / §5.2 step 15).
 export ledger _settleLog: Map<Uint<64>, SettleEntry>;
@@ -1517,7 +1524,7 @@ export circuit redeem(
     assert(jubjubSchnorrVerify<1>(attMsg, disclose(attestationSig), _escrowAttestorPubkey),
            "ESCROW_ATTESTATION_SIG_INVALID");
     // Ultrareview #3: freshness against BLOCK time (not the caller's
-    // currentTime), and each attestation is used once.
+    // currentTime), and redemptions against one attestation accumulate.
     assert(disclose(blockTimeGte(disclose(attestationEpoch))), "ESCROW_ATTESTATION_FUTURE");
     assert(disclose(blockTimeLt(disclose((attestationEpoch + CAL_ESCROW_STALE_TOLERANCE()) as Uint<64>))),
            "ESCROW_ATTESTATION_STALE");
@@ -1525,13 +1532,16 @@ export circuit redeem(
       pad(32, "pp:ebt:v9:escrowUsed"), (disclose(attestedTrustFloat) as Field) as Bytes<32>,
       (disclose(attestedOutstandingEbt) as Field) as Bytes<32>, (disclose(attestationEpoch) as Field) as Bytes<32>,
     ]);
-    assert(!_usedEscrowAttestations.member(attKey), "ESCROW_ATTESTATION_USED");
-    _usedEscrowAttestations.insert(attKey);
-    // solvency: attestedTrustFloat >= attestedOutstandingEbt + kesObligation.
+    const redeemedSoFar = _escrowRedeemedByAttestation.member(attKey)
+      ? _escrowRedeemedByAttestation.lookup(attKey)
+      : 0 as Uint<128>;
+    // solvency: attestedTrustFloat >= attestedOutstandingEbt + redeemedSoFar + kesObligation.
     const kesObligation = ((disclose(amount) as Field)
                            * (disclose(tariffPath.fiatValueAtMint) as Field)) as Uint<128>;
-    const required = (disclose(attestedOutstandingEbt) + kesObligation) as Uint<128>;
+    const redeemedAfter = (redeemedSoFar + kesObligation) as Uint<128>;
+    const required = (disclose(attestedOutstandingEbt) + redeemedAfter) as Uint<128>;
     assert(disclose(attestedTrustFloat) >= required, "SOLVENCY_GUARD_FAILED");
+    _escrowRedeemedByAttestation.insert(attKey, redeemedAfter);
   }
 
   // 6. BURN

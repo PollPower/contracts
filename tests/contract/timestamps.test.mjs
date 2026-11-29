@@ -10,8 +10,13 @@
 // Fix:
 //   * every such currentTime must also be recent: blockTimeLt(t + TIME_SKEW());
 //   * escrow-attestation freshness is checked against BLOCK time
-//     (blockTimeLt(attestationEpoch + tolerance)), and each attestation is
-//     usable once (_usedEscrowAttestations);
+//     (blockTimeLt(attestationEpoch + tolerance)), and the KES obligations
+//     redeemed against each attestation accumulate
+//     (_escrowRedeemedByAttestation): trustFloat >= outstanding +
+//     redeemedSoFar + thisRedemption, so one attestation serves many
+//     redemptions but never more than its headroom;
+//   * TIME_SKEW() covers the time between fixing currentTime and inclusion,
+//     which includes proving (5 min quiet, 15+ min busy): 3600 s;
 //   * cooldowns compare against BLOCK time and the latest real time the
 //     previous call can have had (last + TIME_SKEW()):
 //     blockTimeGte(last + TIME_SKEW() + cooldown). So consecutive calls are at
@@ -22,14 +27,15 @@
 //     legitimately be hours old by the time 2 of 3 rings have signed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExists, b32, padTag, RTlib } from '../parity/harness.mjs';
+import { buildExists, b32, padTag, RTlib, runtimePersistentHash } from '../parity/harness.mjs';
 import { settleWorld, SPLIT, T0 } from './settle-world.mjs';
 import { signOwnerAction } from './owner-signer.mjs';
 import { signMessage } from './machine-signer.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
 const skip = need.every(buildExists) ? false : `builds missing: ${need.join(', ')}`;
-const SKEW = 300n;           // TIME_SKEW() in ebt-v8 / tariff-registry-v1
+const SKEW = 3600n;          // TIME_SKEW() in ebt-v8 / tariff-registry-v1
+const PROVING = 20n * 60n;   // a busy-host proving + inclusion delay (observed 15+ min)
 const ESCROW_TOL = 3600n;    // CAL_ESCROW_STALE_TOLERANCE()
 const NOW = 2_000_000n;
 
@@ -114,13 +120,35 @@ test('TS-R1 (negative): an old escrow attestation cannot be made fresh by backda
   assert.equal(w.ebt.ledger()._totalRedeemed, 0n);
 });
 
-test('TS-R2 (negative): an escrow attestation is used once', { skip }, async () => {
+// fiatValueAtMint = 2, so redeeming 10 EBT is a KES obligation of 20.
+const attKeyOf = (a) => runtimePersistentHash([padTag('pp:ebt:v9:escrowUsed'), u128b(a.float), u128b(a.outstanding), u128b(a.epoch)]);
+const u128b = (x) => { const b = new Uint8Array(32); let v = x; for (let i = 0; i < 32; i++) { b[i] = Number(v & 0xffn); v >>= 8n; } return b; };
+
+test('TS-R2: one escrow attestation serves several redemptions, up to its headroom', { skip }, async () => {
   const w = await funded();
-  const a = ESC(NOW);
+  const a = { float: 50n, outstanding: 0n, epoch: NOW };    // headroom 50 KES
   const sig = signEsc(w, a);
-  await redeemKes(w, a, sig, NOW);
-  await assert.rejects(redeemKes(w, a, sig, NOW), /ESCROW_ATTESTATION_USED/);
-  assert.equal(w.ebt.ledger()._totalRedeemed, 10n);
+  await redeemKes(w, a, sig, NOW);                          // 20
+  await redeemKes(w, a, sig, NOW);                          // 40
+  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(a)), 40n);
+  // 40 + 20 > 50: refused, although the attestation alone (0 + 20 <= 50) would pass.
+  await assert.rejects(redeemKes(w, a, sig, NOW), /SOLVENCY_GUARD_FAILED/);
+  await redeemKes(w, a, sig, NOW, 5n);                      // 40 + 10 = 50: exactly the float
+  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(a)), 50n);
+  assert.equal(w.ebt.ledger()._totalRedeemed, 25n);
+});
+
+test('TS-R2b: a newer attestation carries its own running total', { skip }, async () => {
+  const w = await funded();
+  const a = { float: 50n, outstanding: 0n, epoch: NOW };
+  await redeemKes(w, a, signEsc(w, a), NOW);
+  await redeemKes(w, a, signEsc(w, a), NOW);
+  // The attestor's next snapshot counts those 40 as outstanding.
+  w.ebt.setTime(NOW + 60n);
+  const b = { float: 100n, outstanding: 40n, epoch: NOW + 60n };
+  await redeemKes(w, b, signEsc(w, b), NOW + 60n);          // 40 + 0 + 20 <= 100
+  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(b)), 20n);
+  assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(a)), 40n);
 });
 
 test('TS-R3 (negative): redeem refuses a currentTime older than the skew', { skip }, async () => {
@@ -158,4 +186,48 @@ test('TS-T3 (negative): backdating a retune cannot compress the next cooldown be
   const w = await settleWorld();
   await w.retune(SPLIT, 100n, 2n, NOW - SKEW + 1n, NOW);  // as old as the skew allows
   await assert.rejects(w.retune(SPLIT, 100n, 3n, NOW + 59n, NOW + 59n), /RETUNE_COOLDOWN/);
+});
+
+// ------------------------------------------- real proving delay (not pinned)
+// currentTime / executedAt are fixed when the caller signs, BEFORE proving; the
+// block that includes the call comes after proving + inclusion. These tests set
+// block time PROVING (20 min) after the stamp, instead of pinning it to the
+// stamp, and expect every call to go through; SKEW after the stamp is stale.
+
+test('TS-P1: retuneClass stamped before a 20-minute prove still lands', { skip }, async () => {
+  const w = await settleWorld();
+  await w.retune(SPLIT, 100n, 2n, NOW, NOW + PROVING);
+  // ...but not once the stamp is SKEW old.
+  await assert.rejects(w.retune(SPLIT, 100n, 3n, NOW + PROVING, NOW + PROVING + SKEW), STALE);
+});
+
+test('TS-P2: redeem stamped before a 20-minute prove still lands', { skip }, async () => {
+  const w = await funded();
+  const a = ESC(NOW);
+  const sig = signEsc(w, a);
+  w.ebt.setTime(NOW + PROVING);
+  await redeemKes(w, a, sig, NOW);
+  assert.equal(w.ebt.ledger()._totalRedeemed, 10n);
+  w.ebt.setTime(NOW + SKEW);
+  await assert.rejects(redeemKes(w, a, sig, NOW), STALE);
+});
+
+test('TS-P3: manualReissue executed before a 20-minute prove still lands', { skip }, async () => {
+  const w = await settleWorld();
+  const P = w.ebtMod.pureCircuits;
+  w.ebt.setTime(NOW);
+  const approvedArgs = [RE.producerKey, RE.producerAddr, RE.amount, 1n, b32(0x43), TP, NOW];
+  await w.approve(P.councilReissueHash(w.ebt.addressBytes, ...approvedArgs));
+  const args = [...approvedArgs, NOW];                       // executedAt = signing time
+  const coSig = signMessage(P.reissueMessage(w.ebt.addressBytes, RE.producerKey, RE.producerAddr, RE.amount, 0n), w.keys.hat.sk);
+  const ownerSig = signOwnerAction(w.ebtMod, w.ebt, 'manualReissue', args, { sk: w.keys.owner.sk });
+  w.ebt.setTime(NOW + PROVING);                              // included 20 min later
+  await w.ebt.call('manualReissue', ...args, coSig, ownerSig);
+  assert.equal(w.ebt.ledger().reissuanceCount, 1n);
+});
+
+test('TS-P4 (negative): a reissue executed SKEW before inclusion is stale', { skip }, async () => {
+  const w = await settleWorld();
+  w.ebt.setTime(NOW + SKEW);
+  await assert.rejects(reissue(w, NOW, NOW), STALE);
 });

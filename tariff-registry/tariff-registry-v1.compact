@@ -118,9 +118,13 @@ pure circuit RETUNE_MIN_INTERVAL_S(): Uint<64> {
 
 // Ultrareview #3: how old a caller-supplied currentTime may be (seconds) where
 // it drives a cooldown. Must match EBT's TIME_SKEW().
-// TODO(calibration): Garrett. 300 s is a scaffold (sign -> prove -> include).
+// The time is fixed when the operator signs, before proving: this covers
+// prove + balance + submit + inclusion on a busy host (proving ~5 min quiet,
+// 15+ min busy) plus one re-prove, with margin. Cost: the effective retune
+// cooldown is RETUNE_MIN_INTERVAL_S() + TIME_SKEW() (~61 min).
+// TODO(calibration): Garrett.
 pure circuit TIME_SKEW(): Uint<64> {
-  return 300 as Uint<64>;
+  return 3600 as Uint<64>;
 }
 
 // =============================================================================

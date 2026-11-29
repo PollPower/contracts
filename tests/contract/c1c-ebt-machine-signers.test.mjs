@@ -204,7 +204,7 @@ const reissueCall = async (c, coSig, time = NOW, r = RE, opts = {}) => {
   return c.call('manualReissue', ...args, coSig, signOwnerAction(c.mod, c, 'manualReissue', args, { sk: OWNER.sk }));
 };
 // Cooldown + TIME_SKEW (ultrareview #3): the earliest next reissue after one at NOW.
-const NEXT_REISSUE = NOW + 3600n + 300n;
+const NEXT_REISSUE = NOW + 3600n + 3600n;
 const NO_COSIG = /Reissue requires authority co-signature/;
 
 test('C1c-EBT-M1 (negative, PoC): a lying witness and a garbage co-signature cannot reissue', { skip }, async () => {
