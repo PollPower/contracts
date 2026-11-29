@@ -100,7 +100,7 @@ function assertSliceOnPolicy(amt, amount, bps) {
 // verifyEventProof (VNEXT-DESIGN §7.1). Mirror of the .compact circuit.
 // Ultrareview #10: accepted against any root in the recent-sync window
 // (ebt-v8 REGISTRY_ROOT_WINDOW); `recentRoots` is a Set of hex roots.
-export const REGISTRY_ROOT_WINDOW = 8;
+export const REGISTRY_ROOT_WINDOW = 64;   // Garrett 2026-11-29
 export const TIME_SKEW = 3600n;   // ultrareview #3 (ebt-v8 TIME_SKEW())
 function verifyEventProof(entry, proof, recentRoots) {
   if (!bufEq(entry.payloadHash, proof.payloadHash)) revert('EVENT_PROOF_INVALID');
@@ -168,6 +168,8 @@ export class EBT {
     this._redemptionCount = 0n;
     this._redemptionLog = new Map();
     this._escrowRedeemedByAttestation = new Map();   // ultrareview #3: attKey -> KES redeemed
+    this._latestEscrowEpoch = 0n;                     // newest attestationEpoch accepted
+    this._kesRedemptionRate = 0n;                     // ultrareview #2: council-set KES per EBT
 
     this._pendingOps = 0n;
     this._pendingDiv = 0n;
@@ -537,6 +539,13 @@ export class EBT {
     this._splitClaimCount += 1n;
   }
 
+  // ---------------------------- setKesRedemptionRate -----------------------
+  // Ultrareview #2: council-gated on chain (approval modelled as given here).
+  setKesRedemptionRate({ rate }) {
+    if (BigInt(rate) < CAL_2_FIAT_FLOOR || BigInt(rate) > CAL_2_FIAT_CEIL) revert('KES_RATE_OUT_OF_BAND');
+    this._kesRedemptionRate = BigInt(rate);
+  }
+
   // ---------------------------- redeem -------------------------------------
   redeem({
     amount, redeemer, payoutRef, redemptionKind, tariffPath,
@@ -555,7 +564,9 @@ export class EBT {
     if (BigInt(tariffPath.fiatValueAtMint) < CAL_2_FIAT_FLOOR) revert('FIAT_VALUE_OUT_OF_BAND');
     if (BigInt(tariffPath.fiatValueAtMint) > CAL_2_FIAT_CEIL) revert('FIAT_VALUE_OUT_OF_BAND');
 
+    const rate = rk === REDEMPTION_KES ? this._kesRedemptionRate : 0n;
     if (rk === REDEMPTION_KES) {
+      if (!(rate > 0n)) revert('KES_RATE_NOT_SET');
       const attHash = persistentHash([
         pad32(EBT_DOMAIN.ESCROW),
         u64ToBytes32(attestedTrustFloat),
@@ -566,17 +577,19 @@ export class EBT {
         revert('ESCROW_ATTESTATION_SIG_INVALID');
       }
       // Ultrareview #3: against block time; redemptions per attestation accumulate.
+      if (BigInt(attestationEpoch) < this._latestEscrowEpoch) revert('ESCROW_ATTESTATION_SUPERSEDED');
       if (blockNow < BigInt(attestationEpoch)) revert('ESCROW_ATTESTATION_FUTURE');
       if (!(blockNow < BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE)) {
         revert('ESCROW_ATTESTATION_STALE');
       }
       const attKey = toHex(attHash);
       const redeemedSoFar = this._escrowRedeemedByAttestation.get(attKey) ?? 0n;
-      const kesObligation = BigInt(amount) * BigInt(tariffPath.fiatValueAtMint);
+      const kesObligation = BigInt(amount) * rate;   // ultrareview #2: council rate
       const redeemedAfter = redeemedSoFar + kesObligation;
       const required = BigInt(attestedOutstandingEbt) + redeemedAfter;
       if (!(BigInt(attestedTrustFloat) >= required)) revert('SOLVENCY_GUARD_FAILED');
       this._escrowRedeemedByAttestation.set(attKey, redeemedAfter);
+      this._latestEscrowEpoch = BigInt(attestationEpoch);
     }
 
     this._poolBalance -= BigInt(amount);
@@ -593,6 +606,7 @@ export class EBT {
       tpClassPath: Buffer.from(tariffPath.classPath),
       tpEpoch: BigInt(tariffPath.epoch),
       tpFiatValueAtMint: BigInt(tariffPath.fiatValueAtMint),
+      kesRate: rate,
     };
     this._redemptionLog.set(this._redemptionCount, entry);
     this._redemptionCount += 1n;

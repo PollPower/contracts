@@ -14,6 +14,7 @@ test('T02 KES redemption runs solvency guard; KWH sibling does not', () => {
   const sc = buildScenario();
   const args = buildSettleArgs(sc);
   sc.ebt.settle(args);
+  sc.ebt.setKesRedemptionRate({ rate: 100n });   // ultrareview #2: council rate
 
   const tariffPath = {
     scheduleId: sc.scheduleId, classPath: sc.classPath,
@@ -41,9 +42,11 @@ test('T02 KES redemption runs solvency guard; KWH sibling does not', () => {
   const kes = sc.ebt._redemptionLog.get(0n);
   assert.equal(kes.redemptionKind, REDEMPTION_KES);
   assert.equal(kes.tpFiatValueAtMint, 100n);
+  assert.equal(kes.kesRate, 100n);
   assert.ok(bufEq(kes.tpScheduleId, sc.scheduleId));
   const kwh = sc.ebt._redemptionLog.get(1n);
   assert.equal(kwh.redemptionKind, REDEMPTION_KWH);
   assert.equal(kwh.tpFiatValueAtMint, 100n);
+  assert.equal(kwh.kesRate, 0n);
   assert.equal(sc.ebt._totalRedeemed, 150n);
 });

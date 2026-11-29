@@ -17,8 +17,13 @@
 //     redemptions but never more than its headroom;
 //   * TIME_SKEW() covers the time between fixing currentTime and inclusion,
 //     which includes proving (5 min quiet, 15+ min busy): 3600 s;
-//   * cooldowns compare against BLOCK time and the latest real time the
-//     previous call can have had (last + TIME_SKEW()):
+//   * escrow attestations: never older than the newest one already used
+//     (ESCROW_ATTESTATION_SUPERSEDED, Garrett 2026-11-29);
+//   * retuneClass (Garrett 2026-11-29, burst-tolerant): stamp >= previous
+//     stamp + 60 s, plus freshness; a backdated burst is bounded by
+//     TIME_SKEW / 60 and EBT's 64-root window covers it;
+//   * the manualReissue cooldown (conservative) compares against BLOCK time and
+//     the latest real time the previous call can have had (last + TIME_SKEW()):
 //     blockTimeGte(last + TIME_SKEW() + cooldown). So consecutive calls are at
 //     least `cooldown` seconds of block time apart however the stored time was
 //     chosen; an honest caller waits at most TIME_SKEW() longer;
@@ -91,10 +96,6 @@ test('TS-M4: a council approval given hours before execution still executes', { 
 });
 
 // ------------------------------------------------------------------- redeem
-const giveBalance = (c, amount) => {
-  const raw = RTlib.rawTokenType(padTag('pollpower:ebt:v8:epoch1'), c.address);
-  c.setBalance(new Map([[{ tag: 'unshielded', raw }, amount]]));
-};
 const ESC = (epoch) => ({ float: 1_000_000n, outstanding: 0n, epoch });
 const signEsc = (w, a) => signMessage(w.ebtMod.pureCircuits.escrowMessage(w.ebt.addressBytes, a.float, a.outstanding, a.epoch), w.keys.escrow.sk);
 const redeemKes = (w, a, sig, time, amount = 10n) => w.ebt.call('redeem',
@@ -104,7 +105,7 @@ async function funded() {
   const w = await settleWorld();
   w.ebt.setTime(NOW);
   await reissue(w, NOW, NOW);       // supply 1000
-  giveBalance(w.ebt, 1000n);
+  await w.setKesRate(2n, NOW);      // council-set KES redemption rate (ultrareview #2)
   return w;
 }
 
@@ -120,7 +121,7 @@ test('TS-R1 (negative): an old escrow attestation cannot be made fresh by backda
   assert.equal(w.ebt.ledger()._totalRedeemed, 0n);
 });
 
-// fiatValueAtMint = 2, so redeeming 10 EBT is a KES obligation of 20.
+// KES rate 2, so redeeming 10 EBT is a KES obligation of 20.
 const attKeyOf = (a) => runtimePersistentHash([padTag('pp:ebt:v9:escrowUsed'), u128b(a.float), u128b(a.outstanding), u128b(a.epoch)]);
 const u128b = (x) => { const b = new Uint8Array(32); let v = x; for (let i = 0; i < 32; i++) { b[i] = Number(v & 0xffn); v >>= 8n; } return b; };
 
@@ -151,6 +152,22 @@ test('TS-R2b: a newer attestation carries its own running total', { skip }, asyn
   assert.equal(w.ebt.ledger()._escrowRedeemedByAttestation.lookup(attKeyOf(a)), 40n);
 });
 
+test('TS-R2c (negative): once a newer attestation is used, older ones are refused', { skip }, async () => {
+  const w = await funded();
+  const a = { float: 1000n, outstanding: 0n, epoch: NOW };
+  const b = { float: 1000n, outstanding: 20n, epoch: NOW + 60n };
+  const sigA = signEsc(w, a);
+  await redeemKes(w, a, sigA, NOW);
+  w.ebt.setTime(NOW + 60n);
+  await redeemKes(w, b, signEsc(w, b), NOW + 60n);
+  assert.equal(w.ebt.ledger()._latestEscrowEpoch, NOW + 60n);
+  // a is still fresh (60 s old) and has headroom, but b superseded it.
+  await assert.rejects(redeemKes(w, a, sigA, NOW + 60n), /ESCROW_ATTESTATION_SUPERSEDED/);
+  // The same epoch as the latest is fine (several redemptions per attestation).
+  await redeemKes(w, b, signEsc(w, b), NOW + 60n);
+  assert.equal(w.ebt.ledger()._totalRedeemed, 30n);
+});
+
 test('TS-R3 (negative): redeem refuses a currentTime older than the skew', { skip }, async () => {
   const w = await funded();
   const a = ESC(NOW);
@@ -171,21 +188,32 @@ test('TS-T1 (negative): retuneClass refuses a currentTime older than the skew', 
   await assert.rejects(w.retune(SPLIT, 100n, 2n, NOW - SKEW - 1n, NOW), STALE);
 });
 
-test('TS-T2 (negative): the retune cooldown is measured in block time', { skip }, async () => {
+// Retune cooldown (Garrett 2026-11-29: burst-tolerant): each stamp must be at
+// least RETUNE_MIN_INTERVAL_S (60 s) after the previous one AND recent. An honest
+// operator waits 60 s; stamps can only move forward and never past block time,
+// so a burst is at most TIME_SKEW / 60 retunes, then one per 60 s.
+test('TS-T2: an honest operator retunes again 60 s later', { skip }, async () => {
   const w = await settleWorld();
   await w.retune(SPLIT, 100n, 2n, NOW, NOW);
-  const ready = NOW + 60n + SKEW;
-  w.tr.setTime(ready - 1n);
-  // Claiming a later time is refused as future; claiming the real time is inside the cooldown.
-  await assert.rejects(w.retune(SPLIT, 100n, 3n, ready, ready - 1n), /timestamp cannot be in the future/);
-  await assert.rejects(w.retune(SPLIT, 100n, 3n, ready - 1n, ready - 1n), /RETUNE_COOLDOWN/);
-  await w.retune(SPLIT, 100n, 3n, ready, ready);
+  await w.retune(SPLIT, 100n, 3n, NOW + 60n, NOW + 60n);
 });
 
-test('TS-T3 (negative): backdating a retune cannot compress the next cooldown below 60 s of block time', { skip }, async () => {
+test('TS-T3 (negative): a stamp less than 60 s after the previous one is refused, whatever the block time', { skip }, async () => {
   const w = await settleWorld();
-  await w.retune(SPLIT, 100n, 2n, NOW - SKEW + 1n, NOW);  // as old as the skew allows
-  await assert.rejects(w.retune(SPLIT, 100n, 3n, NOW + 59n, NOW + 59n), /RETUNE_COOLDOWN/);
+  await w.retune(SPLIT, 100n, 2n, NOW, NOW);
+  await assert.rejects(w.retune(SPLIT, 100n, 3n, NOW + 59n, NOW + 600n), /RETUNE_COOLDOWN/);
+  // Backdating below the previous stamp is refused too (stamps only move forward).
+  await assert.rejects(w.retune(SPLIT, 100n, 3n, NOW - 100n, NOW + 600n), /RETUNE_COOLDOWN/);
+});
+
+test('TS-T4 (negative): a backdated burst ends when the stamps reach block time', { skip }, async () => {
+  const w = await settleWorld();
+  // Same block (NOW) throughout; first stamp backdated 119 s (inside the skew).
+  await w.retune(SPLIT, 100n, 2n, NOW - 119n, NOW);
+  await w.retune(SPLIT, 100n, 3n, NOW - 59n, NOW);
+  // The next allowed stamp is NOW + 1: in the future, so refused until block time gets there.
+  await assert.rejects(w.retune(SPLIT, 100n, 4n, NOW + 1n, NOW), /timestamp cannot be in the future/);
+  await assert.rejects(w.retune(SPLIT, 100n, 4n, NOW, NOW), /RETUNE_COOLDOWN/);
 });
 
 // ------------------------------------------- real proving delay (not pinned)

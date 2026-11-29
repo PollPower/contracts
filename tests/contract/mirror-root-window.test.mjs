@@ -16,14 +16,14 @@ import { settleWorld, ActionLogTree, CLASS, SPLIT, T0 } from './settle-world.mjs
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
 const skip = need.every(buildExists) ? false : `builds missing: ${need.join(', ')}`;
-const WINDOW = 8; // REGISTRY_ROOT_WINDOW() in ebt-v8.compact
+const WINDOW = 64; // REGISTRY_ROOT_WINDOW() in ebt-v8.compact (Garrett 2026-11-29: 8 -> 64)
 
 // Retune split variants: same class, rate 100; only the ld/producer shares move.
 const split = (k) => ({ ...SPLIT, producerShareBps: SPLIT.producerShareBps - BigInt(k), ldShareBps: SPLIT.ldShareBps + BigInt(k) });
 
 /** A registry append (retune k, nonce k+1) followed by a permissionless sync. */
 async function appendAndSync(w, k) {
-  const at = T0 + 4000n * BigInt(k);  // > retune cooldown (60 s) + TIME_SKEW (3600 s)
+  const at = T0 + 100n * BigInt(k);   // > retune cooldown (60 s between stamps)
   await w.retune(split(k), 100n, BigInt(k + 1), at);
   w.syncTree();
   await w.sync();
@@ -65,6 +65,14 @@ test('MR-10-3 (negative): a proof older than the root window is refused', { skip
   const proof = proofAt(w, seq, seq + 1);
   for (let k = 2; k <= WINDOW + 1; k++) await appendAndSync(w, k);   // WINDOW newer roots
   await assert.rejects(mirror(w, seq, 1, at, proof), /EVENT_PROOF_INVALID/);
+});
+
+test('MR-10-5: a proof survives WINDOW - 1 newer roots (a burst of retunes during a slow prove)', { skip }, async () => {
+  const w = await settleWorld();
+  const { seq, at } = await appendAndSync(w, 1);
+  const proof = proofAt(w, seq, seq + 1);
+  for (let k = 2; k <= WINDOW; k++) await appendAndSync(w, k);       // WINDOW - 1 newer roots
+  await mirror(w, seq, 1, at, proof);
 });
 
 test('MR-10-4: the newest root keeps working (no regression)', { skip }, async () => {

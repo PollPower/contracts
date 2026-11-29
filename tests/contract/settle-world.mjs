@@ -162,6 +162,12 @@ export async function settleWorld(opts = {}) {
   };
   if (opts.registerChip !== false) await registerChip(keys.chip);
 
+  // Ultrareview #2: the council sets the KES redemption rate (KES per EBT).
+  const setKesRate = async (rate, t) => {
+    await approve(ebtMod.pureCircuits.councilKesRateHash(ebt.addressBytes, rate, t));
+    await ebt.call('setKesRedemptionRate', rate, t);
+  };
+
   let session = 0;
   /**
    * Settles `amount` with the given bps split (default: the class split) and
@@ -198,6 +204,6 @@ export async function settleWorld(opts = {}) {
   return {
     world, ms, council, councilKeys, approve, tr, trMod, validator, operator, ebt, ebtMod, keys, ownerCall,
     scheduleId, record, tree, entries, syncTree, sync, retune, mirrorSchedule, mirrorClass, settle,
-    registerChip, revokeChip,
+    registerChip, revokeChip, setKesRate,
   };
 }

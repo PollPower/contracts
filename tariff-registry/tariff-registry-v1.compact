@@ -120,8 +120,8 @@ pure circuit RETUNE_MIN_INTERVAL_S(): Uint<64> {
 // it drives a cooldown. Must match EBT's TIME_SKEW().
 // The time is fixed when the operator signs, before proving: this covers
 // prove + balance + submit + inclusion on a busy host (proving ~5 min quiet,
-// 15+ min busy) plus one re-prove, with margin. Cost: the effective retune
-// cooldown is RETUNE_MIN_INTERVAL_S() + TIME_SKEW() (~61 min).
+// 15+ min busy) plus one re-prove, with margin. Cost: a backdated burst of up
+// to TIME_SKEW() / RETUNE_MIN_INTERVAL_S() retunes (see retuneClass).
 // TODO(calibration): Garrett.
 pure circuit TIME_SKEW(): Uint<64> {
   return 3600 as Uint<64>;
@@ -1361,13 +1361,15 @@ export circuit retuneClass(
   // Cooldown: minimum interval since last retune of THIS class by THIS operator
   // on THIS schedule.
   const cdKey = retuneCooldownKey(operatorId, scheduleId, classPath);
-  // Ultrareview #3: measured in BLOCK time from the latest real time the last
-  // retune can have had (lastT + TIME_SKEW), so a backdated lastT cannot
-  // compress it.
+  // Ultrareview #3 (Garrett 2026-11-29: burst-tolerant): the stamp must be at
+  // least RETUNE_MIN_INTERVAL_S after the previous one, and it is recent
+  // (STALE_TIMESTAMP above) and not in the future. Stamps only move forward and
+  // never past block time, so backdating buys at most a burst of
+  // TIME_SKEW / RETUNE_MIN_INTERVAL_S retunes, then one per interval; an honest
+  // operator waits RETUNE_MIN_INTERVAL_S. (EBT's REGISTRY_ROOT_WINDOW covers the burst.)
   if (_retuneLastTime.member(disclose(cdKey))) {
     const lastT = _retuneLastTime.lookup(disclose(cdKey));
-    const earliest = (lastT + TIME_SKEW() + RETUNE_MIN_INTERVAL_S()) as Uint<64>;
-    assert(blockTimeGte(earliest), "RETUNE_COOLDOWN");
+    assert(disclose(currentTime) >= (lastT + RETUNE_MIN_INTERVAL_S()) as Uint<64>, "RETUNE_COOLDOWN");
   }
 
   // Operator signature (WI16-C-1c, in-circuit) over retuneAuthHash: binds all

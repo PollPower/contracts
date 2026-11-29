@@ -862,9 +862,8 @@ export class TariffRegistry {
     const cdKey = this.retuneCooldownKey(operatorId, scheduleId, classPath);
     if (this._retuneLastTime.has(toHex(cdKey))) {
       const lastT = this._retuneLastTime.get(toHex(cdKey));
-      // Ultrareview #3: block time vs the latest real time of the last retune.
-      const earliest = BigInt(lastT) + TIME_SKEW + RETUNE_MIN_INTERVAL_S;
-      if (blockNow < earliest) revert('RETUNE_COOLDOWN');
+      // Ultrareview #3 (burst-tolerant): stamps >= previous + interval (and recent).
+      if (BigInt(currentTime) < BigInt(lastT) + RETUNE_MIN_INTERVAL_S) revert('RETUNE_COOLDOWN');
     }
 
     // Operator signature (new field order includes rate). WI-13.2 design

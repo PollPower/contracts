@@ -134,8 +134,9 @@ pure circuit CAL_2_FIAT_CEIL():  Uint<64> { return 1000000000 as Uint<64>; }
 // Ultrareview #10: mirror-write proofs are accepted against the roots of the
 // last REGISTRY_ROOT_WINDOW() root-changing syncs, not only the latest one, so
 // an append + sync racing a keeper's in-flight proof does not invalidate it.
-// TODO(calibration): window size — Garrett. 8 is a scaffold.
-pure circuit REGISTRY_ROOT_WINDOW(): Uint<64> { return 8 as Uint<64>; }
+// Garrett 2026-11-29: 64, so a proof survives a burst of retunes (up to
+// TIME_SKEW / RETUNE_MIN_INTERVAL_S = 60) during a slow prove.
+pure circuit REGISTRY_ROOT_WINDOW(): Uint<64> { return 64 as Uint<64>; }
 
 // Registry action-log Merkle depth. MUST equal WI-13.2 ACTION_LOG_DEPTH.
 // TODO(calibration): CAL-13.2-D — leave 24 in lockstep with the registry; this
@@ -185,7 +186,8 @@ struct RedemptionEntry {
   tpScheduleId:      Bytes<32>,
   tpClassPath:       Bytes<32>,
   tpEpoch:           Uint<64>,
-  tpFiatValueAtMint: Uint<64>,
+  tpFiatValueAtMint: Uint<64>,   // the caller's claim (audit only; does not price KES)
+  kesRate:           Uint<64>,   // ultrareview #2: council rate applied (0 for KWH)
 }
 
 // --- net-new for vNext -----------------------------------------------------
@@ -367,6 +369,12 @@ export ledger _escrowAttestorPubkey: JubjubPoint;   // WI16-C-1c
 // (attestation key -> running total). The solvency guard counts them, so one
 // attestation serves many redemptions but never more than its headroom.
 export ledger _escrowRedeemedByAttestation: Map<Bytes<32>, Uint<128>>;
+// Garrett 2026-11-29: the newest attestationEpoch accepted; an older attestation
+// is refused once a newer one has been used (ESCROW_ATTESTATION_SUPERSEDED).
+export ledger _latestEscrowEpoch: Uint<64>;
+// Ultrareview #2: KES paid per EBT on a KES redemption, set by the council
+// (setKesRedemptionRate). 0 = not set: KES redemptions are refused.
+export ledger _kesRedemptionRate: Uint<64>;
 
 // settle audit log carrying per-coin TariffPath (design §2.3 / §5.2 step 15).
 export ledger _settleLog: Map<Uint<64>, SettleEntry>;
@@ -839,6 +847,13 @@ export pure circuit councilReissueHash(
   ]);
 }
 
+// Ultrareview #2: what the council approves to set the KES redemption rate.
+export pure circuit councilKesRateHash(self: Bytes<32>, rate: Uint<64>, currentTime: Uint<64>): Bytes<32> {
+  return persistentHash<Vector<4, Bytes<32>>>([
+    pad(32, "pp:ebt:v9:kes-rate-council"), self, (rate as Field) as Bytes<32>, (currentTime as Field) as Bytes<32>,
+  ]);
+}
+
 circuit requireCouncil(actionHash: Bytes<32>): [] {
   const h = disclose(actionHash);
   assert(!_consumedCouncilActions.member(h), "Action already executed");
@@ -871,6 +886,16 @@ export circuit execMultisigOp(
     assert(disclosedAttestor != _escrowAttestorPubkey, "setEscrowAttestor: no-op rotation");
     _escrowAttestorPubkey = disclosedAttestor;
   }
+}
+
+// Ultrareview #2: the KES paid per EBT on a KES redemption, set by the council
+// (never by the redeemer). Bounded by the CAL-2 band.
+export circuit setKesRedemptionRate(rate: Uint<64>, currentTime: Uint<64>): [] {
+  assert(disclose(blockTimeGte(disclose(currentTime))), "setKesRedemptionRate: timestamp cannot be in the future");
+  const r = disclose(rate);
+  assert(r >= CAL_2_FIAT_FLOOR() && r <= CAL_2_FIAT_CEIL(), "KES_RATE_OUT_OF_BAND");
+  requireCouncil(councilKesRateHash(kernel.self().bytes, r, disclose(currentTime)));
+  _kesRedemptionRate = r;
 }
 
 // =============================================================================
@@ -1507,16 +1532,22 @@ export circuit redeem(
   assert(rk == REDEMPTION_KES() || rk == REDEMPTION_KWH(), "bad redemption kind");
   requireRecent(currentTime);   // ultrareview #3
 
-  // 2. BALANCE CHECK
+  // 2. TAKE THE TOKENS (ultrareview #1, Garrett 2026-11-29): the transaction
+  // must supply `amount` EBT to this contract, which keeps them locked (no
+  // circuit sends EBT out). Supplying them is the authorization; there is no
+  // redeemer key. (Before: EBT checked its OWN balance and "burned" by sending
+  // to itself, so nobody had to hand over anything.)
   const color = ebtColor();
-  assert(unshieldedBalanceGte(color, disclose(amount)), "INSUFFICIENT_BALANCE");
+  receiveUnshielded(disclose(color), disclose(amount));
 
   // 4. FIAT SANITY BAND — CAL-2 (redemption side).
   assert(disclose(tariffPath.fiatValueAtMint) >= CAL_2_FIAT_FLOOR(), "FIAT_VALUE_OUT_OF_BAND");
   assert(disclose(tariffPath.fiatValueAtMint) <= CAL_2_FIAT_CEIL(), "FIAT_VALUE_OUT_OF_BAND");
 
   // 5. SOLVENCY GUARD — I-14-F (KES only).
+  const rate = rk == REDEMPTION_KES() ? _kesRedemptionRate : 0 as Uint<64>;
   if (rk == REDEMPTION_KES()) {
+    assert(rate > 0 as Uint<64>, "KES_RATE_NOT_SET");
     // Escrow attestor signs escrowMessage(self, trustFloat, outstandingEbt,
     // attestationEpoch) (WI16-C-1c: in-circuit Schnorr).
     const attMsg: Vector<1, Field> = [escrowMessage(kernel.self().bytes, disclose(attestedTrustFloat),
@@ -1525,6 +1556,8 @@ export circuit redeem(
            "ESCROW_ATTESTATION_SIG_INVALID");
     // Ultrareview #3: freshness against BLOCK time (not the caller's
     // currentTime), and redemptions against one attestation accumulate.
+    // Garrett 2026-11-29: never an attestation older than one already used.
+    assert(disclose(attestationEpoch) >= _latestEscrowEpoch, "ESCROW_ATTESTATION_SUPERSEDED");
     assert(disclose(blockTimeGte(disclose(attestationEpoch))), "ESCROW_ATTESTATION_FUTURE");
     assert(disclose(blockTimeLt(disclose((attestationEpoch + CAL_ESCROW_STALE_TOLERANCE()) as Uint<64>))),
            "ESCROW_ATTESTATION_STALE");
@@ -1536,17 +1569,16 @@ export circuit redeem(
       ? _escrowRedeemedByAttestation.lookup(attKey)
       : 0 as Uint<128>;
     // solvency: attestedTrustFloat >= attestedOutstandingEbt + redeemedSoFar + kesObligation.
-    const kesObligation = ((disclose(amount) as Field)
-                           * (disclose(tariffPath.fiatValueAtMint) as Field)) as Uint<128>;
+    // Ultrareview #2: priced at the council-set rate, not the caller's fiatValueAtMint.
+    const kesObligation = ((disclose(amount) as Field) * (rate as Field)) as Uint<128>;
     const redeemedAfter = (redeemedSoFar + kesObligation) as Uint<128>;
     const required = (disclose(attestedOutstandingEbt) + redeemedAfter) as Uint<128>;
     assert(disclose(attestedTrustFloat) >= required, "SOLVENCY_GUARD_FAILED");
     _escrowRedeemedByAttestation.insert(attKey, redeemedAfter);
+    _latestEscrowEpoch = disclose(attestationEpoch);
   }
 
-  // 6. BURN
-  sendUnshielded(disclose(color), disclose(amount),
-                 left<ContractAddress, UserAddress>(kernel.self()));
+  // 6. RETIRE: the received tokens stay locked here; out of circulation.
   _totalSupply = disclose((_totalSupply - amount) as Uint<128>);
   _totalRedeemed = disclose((_totalRedeemed + amount) as Uint<128>);
 
@@ -1562,6 +1594,7 @@ export circuit redeem(
     tpClassPath:       dTp.classPath,
     tpEpoch:           dTp.epoch,
     tpFiatValueAtMint: dTp.fiatValueAtMint,
+    kesRate: rate,
   };
   _redemptionLog.insert(_redemptionCount.read() as Uint<64>, disclose(entry));
   _redemptionCount.increment(1);

@@ -190,8 +190,8 @@ const TP = { scheduleId: b32(0x31), classPath: b32(0x32), epoch: 1n, fiatValueAt
 const RE = { producerKey: b32(0x41), producerAddr: { bytes: b32(0x42) }, amount: 1000n };
 const reissueMsg = (mod, target, seq, r = RE) =>
   mod.pureCircuits.reissueMessage(target.addressBytes, r.producerKey, r.producerAddr, r.amount, seq);
-// manualReissue's argument order is (..., currentTime, authoritySig, ownerSig); the
-// owner signs the arguments before authoritySig.
+// manualReissue's argument order is (..., currentTime, executedAt, authoritySig,
+// ownerSig); the owner signs the arguments before authoritySig (executedAt included).
 const councilHashFor = (c, args) => c.mod.pureCircuits.councilReissueHash(c.addressBytes, ...args);
 // Approves the reissue in the council first (unless opts.council === false), then calls it.
 // Ultrareview #3: executedAt (recent; drives the cooldown) follows currentTime; the
@@ -300,10 +300,6 @@ test('C1c-EBT-RC5 (negative): an executed approval cannot be replayed', { skip }
 const ESC = { float: 1_000_000n, outstanding: 0n, epoch: NOW };
 const escrowMsg = (mod, target, a = ESC) =>
   mod.pureCircuits.escrowMessage(target.addressBytes, a.float, a.outstanding, a.epoch);
-const giveBalance = (c, amount) => {
-  const raw = RTlib.rawTokenType(padTag('pollpower:ebt:v8:epoch1'), c.address);
-  c.setBalance(new Map([[{ tag: 'unshielded', raw }, amount]]));
-};
 const redeemKes = (c, sig, a = ESC, time = NOW, amount = 10n) => c.call('redeem',
   amount, b32(0x51), b32(0x52), 0n, TP, a.float, a.outstanding, a.epoch, sig, time);
 const BAD_ESC = /ESCROW_ATTESTATION_SIG_INVALID/;
@@ -311,7 +307,10 @@ const BAD_ESC = /ESCROW_ATTESTATION_SIG_INVALID/;
 async function funded() {
   const s = await setup();
   await reissueCall(s.e, signMessage(reissueMsg(s.mod, s.e, 0n), HAT.sk)); // supply 1000
-  giveBalance(s.e, 1000n);
+  // Ultrareview #2: the council sets the KES rate (2 KES per EBT). Ultrareview #1:
+  // EBT's own balance no longer matters (redeem takes the caller's tokens).
+  await s.e.approveCouncil(s.mod.pureCircuits.councilKesRateHash(s.e.addressBytes, 2n, NOW));
+  await s.e.call('setKesRedemptionRate', 2n, NOW);
   return s;
 }
 
