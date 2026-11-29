@@ -1629,3 +1629,20 @@ test('LANE-R-E: register → retire → register-again on same key succeeds', ()
   assert.equal(resolved.bpsShare, 700);
   assert.equal(resolved.retiredEpoch, 0n);
 });
+
+// -----------------------------------------------------------------------------
+// Ultrareview #9 — registerSchedule refuses an existing scheduleId
+// (scheduleId = H(self, nodeId, effectiveEpoch); a second registration with a
+// new scheduleHash must not overwrite the first record).
+// -----------------------------------------------------------------------------
+test('UR9: registerSchedule on an existing (nodeId, effectiveEpoch) REVERTS SCHEDULE_ALREADY_REGISTERED', () => {
+  const fx = makeFixture();
+  const first = registerFixture({ fixture: fx });
+  const before = fx.registry._registeredSchedules.get(toHex(first.scheduleId));
+  assertReverts(
+    () => registerFixture({ fixture: fx, opts: { scheduleHash: randomBytes(32), refRateFiatPerKwh: 999n } }),
+    'SCHEDULE_ALREADY_REGISTERED',
+  );
+  const after = fx.registry._registeredSchedules.get(toHex(first.scheduleId));
+  assert.deepEqual(after, before);
+});

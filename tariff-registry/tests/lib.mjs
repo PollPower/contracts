@@ -710,6 +710,8 @@ export class TariffRegistry {
       nodeId,
       effectiveEpochBytes,
     ]);
+    // Ultrareview #9: never overwrite an existing schedule record.
+    if (this._registeredSchedules.has(toHex(scheduleId))) revert('SCHEDULE_ALREADY_REGISTERED');
     const record = {
       scheduleId,
       nodeId,
