@@ -8,6 +8,8 @@
 //   council   deploy Multisig v8 (2-of-3 software test keys), one on-chain approve
 //   ...       (TariffRegistry, EBT staged deploy, LD v3, settle, claim, checks:
 //             added as the run proceeds)
+//   gate      DEVNET-GATE DG-1, DG-1b, DG-3b, DG-4, DG-3, DG-8 (last in `all`;
+//             each DG id recorded pass/fail in the pass file; tooling/devnet/gate-lib.mjs)
 //
 // The council keys are devnet-only software stand-ins for the Tangem rings,
 // derived from fixed public labels and marked (x starts 0xDE7E): the council
@@ -21,7 +23,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createEbtSettleChain } from '../settle/ebt-settle-chain.mjs';
 import { createLdRelay } from '../ld/ld-relay.mjs';
-import { planSettle, planSettleArgs } from '../settle/settle-plan.mjs';
+import { planSettle, planSettleArgs, classKeyOf, laneKeyOf } from '../settle/settle-plan.mjs';
+import * as Rx from 'rxjs';
+import {
+  ALL_STAGES, createGateRecorder, laneGates, escrowGate, insufficientFundsFor, nextRetuneNonce,
+  ebtTokenTypeHex, amountOfToken, errorText,
+} from './gate-lib.mjs';
 import { createSettleWatcherService } from '../watcher/settle-watcher-service.mjs';
 import { registerLaneActionHash, registerLaneArgs, findLane, assertPollPowerRemit } from '../tariff/lane.mjs';
 import { deployCouncil, deployTariffRegistry, deployEbt, deployLd, suiteManifest } from '../deploy/deploy-suite.mjs';
@@ -327,19 +334,27 @@ async function registerStatutoryLane(dn) {
   console.log(`[stack] registry change after EBT's deploy: statutory lane registered: kind ${rec.laneKindByte}, ${rec.bpsShare} bps, remit mode ${rec.remittanceMode}, effective epoch ${rec.effectiveEpoch}`);
 }
 
-/** Council-approved advanceEpoch to currentEpoch + 1 (same rate, same governance root), once. */
-async function advanceRegistryEpoch(dn) {
-  if (S.epochAdvanced) return;
+/** 32-byte little-endian, as (x as Field) as Bytes<32>. */
+const le32 = (/** @type {bigint} */ n) => { const b = new Uint8Array(32); let x = n; for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
+
+/** Council-approved advanceEpoch to currentEpoch + 1 (same rate, same governance root). */
+async function advanceEpochNow(dn) {
   const tr = await join(dn, 'tariff-registry-v1', S.tr, TR_WITNESSES);
   const L = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
   const from = BigInt(L._currentEpoch);
-  const le = (/** @type {bigint} */ n) => { const b = new Uint8Array(32); let x = n; for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
-  const h = runtimePersistentHash([padTag('pp:tariff:v1:advanceEpoch'), hexToBytes(S.tr), le(from), le(from + 1n), le(100n), L._governanceRoot]);
+  const h = runtimePersistentHash([padTag('pp:tariff:v1:advanceEpoch'), hexToBytes(S.tr), le32(from), le32(from + 1n), le32(100n), L._governanceRoot]);
   await approve(dn, h);
   await tr.callTx.advanceEpoch(from + 1n, 100n, L._governanceRoot, nowSec());
+  console.log(`[stack] registry epoch ${from} -> ${from + 1n}`);
+  return from + 1n;
+}
+
+/** advanceEpochNow, once per run (the ebt stage). */
+async function advanceRegistryEpoch(dn) {
+  if (S.epochAdvanced) return;
+  await advanceEpochNow(dn);
   S.epochAdvanced = true;
   save();
-  console.log(`[stack] registry epoch ${from} -> ${from + 1n}`);
 }
 
 /** Approve `actionHash` on the council with slots 0 and 1 (2-of-3). */
@@ -363,6 +378,76 @@ async function approve(dn, actionHash, slots = SOFT) {
     }
     console.log(`[stack]   council slot ${i} approved ${Buffer.from(actionHash).toString('hex').slice(0, 16)}… (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
   }
+}
+
+// --- DEVNET-GATE (the `gate` stage) -------------------------------------------
+// Garrett, 2026-11-29: one `all` run covers the gate; each DG id is recorded
+// pass / fail in the pass file; a negative step passes only when refused for
+// the expected reason. The lane and escrow scenarios are the ones the harness
+// runs first (tests/contract/devnet-gate-scenario.test.mjs).
+const GATE = createGateRecorder();
+// A second devnet chip, bound to the producer with THIS wallet as its payout
+// address, so the gate's settles pay the producer slice to the wallet that
+// then redeems (DG-1b, DG-8). Hardware id with the reserved "PPDEV" prefix.
+const CHIP2 = (() => {
+  const sk = label('hat chip 2 (gate)');
+  return { sk, pk: ed25519.getPublicKey(sk), ieee: Buffer.concat([Buffer.from('PPDEV', 'ascii'), Buffer.from([0, 0, 2])]), userid: 2 };
+})();
+// Lane 2 (100 bps) comes and goes in the gate; lane 1 (the statutory lane) stays.
+const LANE2 = {
+  laneKindByte: 1n, leviedBy: label('gate lane 2 levied by'), bpsShare: 100n, remitAddress: LANE.remitAddress,
+  basis: 0n, applicabilityHash: label('gate lane 2 applicability'), statuteRefHash: label('gate lane 2 statute ref'),
+  effectiveEpoch: 0n, remittanceMode: 1n,
+};
+const WIDE = { ...SPLIT, producerShareBps: SPLIT.producerShareBps - LANE2.bpsShare, statutoryTotalBps: SPLIT.statutoryTotalBps + LANE2.bpsShare };
+const GATE_SETTLE = 10_000n;
+const DG1B_AMOUNT = 1_000n;
+
+/** Polls `check` (reads go through the indexer) until true; the indexer can trail a finalized tx by a few seconds. */
+async function waitFor(/** @type {string} */ what, /** @type {() => Promise<boolean>} */ check, timeoutMs = 240_000) {
+  const t0 = Date.now();
+  for (;;) {
+    if (await check()) return;
+    if (Date.now() - t0 > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+const walletState = (/** @type {any} */ dn) => Rx.firstValueFrom(dn.ctx.wallet.state().pipe(Rx.filter((/** @type {any} */ s) => s.isSynced), Rx.timeout(300_000)));
+const walletEbt = async (/** @type {any} */ dn) => amountOfToken(/** @type {any} */ (await walletState(dn)).unshielded.balances, ebtTokenTypeHex(S.ebt));
+const walletAddress = async (/** @type {any} */ dn) => Uint8Array.from(/** @type {any} */ (await walletState(dn)).unshielded.address.data);
+const contractEbt = async (/** @type {any} */ dn) => amountOfToken((await liveState(dn, 'ebt-v8', S.ebt)).balance, ebtTokenTypeHex(S.ebt));
+
+/** The TariffRegistry's action log rebuilt in JS (for mirror proofs against EBT's synced root). */
+async function registryLog(/** @type {any} */ dn) {
+  const trL = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
+  const tree = new ActionLogTree();
+  const entries = [];
+  for (let i = 0n; i < trL._actionSeq; i++) { const e = trL._actionLog.lookup(i); entries.push(e); tree.append(e.payloadHash); }
+  return { trL, tree, entries };
+}
+
+/** EBT joined with a wallet provider that keeps the raw balancing error (DG-1 matches it). */
+async function joinEbtCapturingBalance(/** @type {any} */ dn) {
+  const captured = /** @type {any[]} */ ([]);
+  const base = /** @type {any} */ (dn.providersFor('ebt-v8'));
+  const walletProvider = new Proxy(base.walletProvider, {
+    get(t, k) {
+      const v = Reflect.get(t, k);
+      if (k === 'balanceTx') return async (/** @type {any[]} */ ...a) => { try { return await v.apply(t, a); } catch (e) { captured.push(e); throw e; } };
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+  const shim = { ...dn, providersFor: (/** @type {string} */ n) => (n === 'ebt-v8' ? { ...base, walletProvider } : dn.providersFor(n)) };
+  return { ebt: await join(shim, 'ebt-v8', S.ebt), captured };
+}
+
+/** A redeem's arguments: KWH (kind 1, no escrow check) or KES (kind 0, the attestor signs `att`). */
+async function redeemArgs(/** @type {bigint} */ amount, /** @type {bigint} */ kind, /** @type {{ float: bigint, outstanding: bigint, epoch: bigint }} */ att, /** @type {Uint8Array} */ redeemer) {
+  const P = (await loadModule('ebt-v8')).pureCircuits;
+  const self = hexToBytes(S.ebt);
+  const sig = RT.jubjubSchnorrSign(MSG1, [P.escrowMessage(self, att.float, att.outstanding, att.epoch)], ESCROW.sk);
+  const tp = { scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 100n };
+  return [amount, redeemer, label('gate payout ref'), kind, tp, att.float, att.outstanding, att.epoch, sig, nowSec()];
 }
 
 const STAGES = {
@@ -899,6 +984,207 @@ const STAGES = {
     console.log('[watcher] PASS: forged settle alerted to all 3 council members once; genuine settles silent; no re-alert');
   },
 
+  // DEVNET-GATE (Garrett, 2026-11-29), last in `all`: DG-1, DG-3b, DG-4, DG-3,
+  // DG-1b, DG-8 on the live stack, real proofs. Every DG id goes into the pass
+  // file (gateResults / gate); the stage fails unless all of them pass.
+  async gate(dn) {
+    if (S.gateStarted) throw new Error('the gate changes the registry and lanes: it runs once, on a fresh stack (move build/devnet/state.json aside)');
+    S.gateStarted = new Date().toISOString();
+    save();
+    const ebtMod = await loadModule('ebt-v8');
+    const trMod = await loadModule('tariff-registry-v1');
+    const EP = ebtMod.pureCircuits;
+    const TRP = trMod.pureCircuits;
+    const self = hexToBytes(S.ebt);
+    const trSelf = hexToBytes(S.tr);
+    const sid = hexToBytes(S.scheduleId);
+    const opId = TRP.operatorKeyId(OPERATOR.pk);
+    const ebt = await join(dn, 'ebt-v8', S.ebt);
+    const tr = await join(dn, 'tariff-registry-v1', S.tr, TR_WITNESSES);
+    const eL = () => ledgerOf(dn, 'ebt-v8', S.ebt);
+    const tL = () => ledgerOf(dn, 'tariff-registry-v1', S.tr);
+    const me = await walletAddress(dn);
+    const tok = ebtTokenTypeHex(S.ebt);
+    console.log(`[gate] wallet ${hx(me).slice(0, 16)}..., EBT token ${tok.slice(0, 16)}...`);
+    /** A registry write; waits until the indexer shows it, returns its action seq. */
+    const trWrite = async (/** @type {() => Promise<any>} */ fn) => {
+      const n0 = BigInt((await tL())._actionSeq);
+      await fn();
+      await waitFor('the registry write in the indexer', async () => BigInt((await tL())._actionSeq) > n0);
+      return Number(n0);
+    };
+
+    // DG-1: no EBT in the caller's wallet -> the redeem's EBT input cannot be
+    // covered: the wallet refuses to balance (insufficient funds of EBT), and
+    // nothing changes. Setup first: CHIP2, paying this wallet (for DG-1b / DG-8).
+    await GATE.run('DG-1', async () => {
+      const t = nowSec();
+      const h = EP.councilChipHash(self, 1n, CHIP2.pk, chipHwId(CHIP2), PRODUCER.meter, PRODUCER.key, { bytes: me }, sid, CLASS, t);
+      await approve(dn, h);
+      await ebt.callTx.registerChip(CHIP2.pk, chipHwId(CHIP2), PRODUCER.meter, PRODUCER.key, { bytes: me }, sid, CLASS, t);
+      await waitFor('CHIP2 in the indexer', async () => (await eL())._chips.member(CHIP2.pk));
+      console.log('[gate] CHIP2 registered (payout: this wallet)');
+      const held = await walletEbt(dn);
+      GATE.step('DG-1', 'the caller holds no EBT', held === 0n, `wallet EBT ${held}`);
+      const L0 = await eL();
+      const { ebt: cap, captured } = await joinEbtCapturingBalance(dn);
+      let r;
+      try {
+        await cap.callTx.redeem(...(await redeemArgs(DG1B_AMOUNT, 1n, { float: 0n, outstanding: 0n, epoch: 0n }, me)));
+        r = { ok: false, why: 'accepted: the redeem landed with no EBT from the caller' };
+      } catch (e) {
+        r = captured.length ? insufficientFundsFor(captured[0], tok) : insufficientFundsFor(e, tok);
+        if (!r.ok && captured.length) r = insufficientFundsFor(e, tok);
+        if (!r.ok) r.why = `${r.why} [thrown: ${errorText(e).replace(/\s+/g, ' ').slice(0, 200)}]`;
+      }
+      GATE.step('DG-1', 'redeem with no EBT supplied is refused: the transaction does not balance (no EBT for its input)', r.ok, r.why);
+      await new Promise((res) => setTimeout(res, 10_000));   // nothing was submitted; give a stray tx time to show
+      const L1 = await eL();
+      const same = L1._totalSupply === L0._totalSupply && L1._totalRedeemed === L0._totalRedeemed && L1._redemptionCount === L0._redemptionCount;
+      GATE.step('DG-1', 'no ledger change (_totalSupply, _totalRedeemed, redemption count)', same,
+        `supply ${L0._totalSupply} -> ${L1._totalSupply}, redeemed ${L0._totalRedeemed} -> ${L1._totalRedeemed}`);
+    });
+
+    // DG-3b, DG-4, DG-3 (the harness-tested scenario): settles by CHIP2 planned
+    // from EBT's mirrors alone, so the CONTRACT does the refusing.
+    let lastRetune = /** @type {{ seq: number, split: any, at: bigint } | null} */ (null);
+    let lane2Seq = -1;
+    const lane2 = () => ({ ...LANE2, scheduleId: sid });
+    const laneOps = {
+      amount: GATE_SETTLE,
+      async retune(/** @type {any} */ split) {
+        if (lastRetune && nowSec() < lastRetune.at + 61n) await new Promise((r) => setTimeout(r, 62_000));   // RETUNE_COOLDOWN 60 s
+        const L = await tL();
+        const nonce = nextRetuneNonce(L, opId, sid);
+        const t = nowSec();
+        const auth = TRP.retuneAuthHash(trSelf, sid, CLASS, split, 100n, L._currentEpoch, nonce, t);
+        const seq = await trWrite(() => tr.callTx.retuneClass(sid, CLASS, split, 100n, OPERATOR.pk, signMessage(TRP.signerMessage(auth), OPERATOR.sk), nonce, t,
+          { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n }));
+        lastRetune = { seq, split, at: t };
+        console.log(`[gate] class retuned (statutory ${split.statutoryTotalBps} bps, nonce ${nonce}, action ${seq})`);
+      },
+      async sync() {
+        await ebt.callTx.syncRegistryRoot();
+        const n = BigInt((await tL())._actionSeq);
+        await waitFor('EBT synced in the indexer', async () => BigInt((await eL())._registryActionLogCountMirror) === n);
+      },
+      async mirrorRetune() {
+        const m = /** @type {any} */ (lastRetune);
+        const { tree, entries } = await registryLog(dn);
+        await ebt.callTx.mirrorClassStatutoryTotal(entries[m.seq], sid, CLASS, m.split, 100n, m.at, tree.proof(m.seq));
+        const ck = classKeyOf(sid, CLASS);
+        await waitFor('the class mirror in the indexer', async () => BigInt((await eL())._mirrorSeq.lookup(ck)) === BigInt(m.seq));
+      },
+      async registerLane2() {
+        const L = await tL();
+        const lane = { ...lane2(), effectiveEpoch: BigInt(L._currentEpoch) + 1n };
+        assertPollPowerRemit(lane, [LANE.remitAddress]);
+        const t = nowSec();
+        await approve(dn, registerLaneActionHash(trSelf, lane, L._currentEpoch, t));
+        lane2Seq = await trWrite(() => tr.callTx.registerLane(...registerLaneArgs(lane), charterProof, t));
+        console.log(`[gate] lane 2 registered (${LANE2.bpsShare} bps, effective epoch ${lane.effectiveEpoch}, action ${lane2Seq})`);
+      },
+      async advanceEpoch() {
+        const e0 = BigInt((await tL())._currentEpoch);
+        await advanceEpochNow(dn);
+        await waitFor('the new epoch in the indexer', async () => BigInt((await tL())._currentEpoch) === e0 + 1n);
+      },
+      async mirrorLane2() {
+        const { trL, tree, entries } = await registryLog(dn);
+        const rec = findLane(trL, sid, LANE2.leviedBy, LANE2.laneKindByte);
+        const circuit = rec.retiredEpoch === 0n ? 'mirrorRegisterLane' : 'mirrorRetireLane';
+        await /** @type {any} */ (ebt.callTx)[circuit](entries[lane2Seq], rec, tree.proof(lane2Seq));
+        const lk = laneKeyOf(sid, LANE2.leviedBy, LANE2.laneKindByte);
+        await waitFor('the lane mirror in the indexer', async () => {
+          const M = (await eL())._registeredLanesMirror;
+          return M.member(lk) && BigInt(M.lookup(lk).writeActionSeq) === BigInt(lane2Seq);
+        });
+        console.log(`[gate] lane 2 ${circuit === 'mirrorRegisterLane' ? 'registration' : 'retirement'} mirrored`);
+      },
+      async retireLane2() {
+        const L = await tL();
+        const t = nowSec();
+        const h = runtimePersistentHash([padTag('pp:tariff:v1:retireLane'), trSelf, sid, LANE2.leviedBy, le32(LANE2.laneKindByte), le32(BigInt(L._currentEpoch)), le32(t)]);
+        await approve(dn, h);
+        lane2Seq = await trWrite(() => tr.callTx.retireLane(sid, LANE2.leviedBy, LANE2.laneKindByte, t));
+        console.log(`[gate] lane 2 retired (action ${lane2Seq})`);
+      },
+      async settle() {
+        const sid16 = new Uint8Array(createHash('sha256').update(`gate settle ${S.ebt} ${Date.now()}`).digest()).slice(0, 16);
+        const f = {
+          sessionID: sessionFrom16(sid16), amount: GATE_SETTLE, producerKey: PRODUCER.key, producerAddr: { bytes: me },
+          meterKeyHash: PRODUCER.meter, chipHwId: chipHwId(CHIP2), chipSessionUwh: GATE_SETTLE * 1000n + 321n,
+          chipUptimeMs: 4_000_000n + BigInt(Date.now() % 100_000), chipNonce: BigInt(Date.now()),
+        };
+        const s = signSettle(ebtMod, { addressBytes: self }, f, { chip: CHIP2, hatSk: METER_AUTHORITY.sk });
+        const { args, split } = planSettle({ ebtModule: ebtMod, ledger: await eL(), fields: f, chip: s, epoch: BigInt((await tL())._currentEpoch), currentTime: nowSec() });
+        const t0 = Date.now();
+        const r = await ebt.callTx.settle(...args);
+        await waitFor('the settle in the indexer', async () => (await eL())._settledSessions.member(f.sessionID));
+        console.log(`[gate] settle landed in ${((Date.now() - t0) / 1000).toFixed(0)}s (tx ${r?.public?.txId ?? '-'}), lanes ${split.lanes.join('/')}`);
+        return { split };
+      },
+      async supply() { return BigInt((await eL())._totalSupply); },
+    };
+    await laneGates(laneOps, GATE, { base: SPLIT, wide: WIDE });
+
+    // DG-1b: the wallet now holds the producer slices of the gate settles.
+    await GATE.run('DG-1b', async () => {
+      const w0 = await walletEbt(dn);
+      GATE.step('DG-1b', `the caller's wallet holds EBT (token ${tok.slice(0, 12)}... from the gate settles)`, w0 >= DG1B_AMOUNT, `wallet EBT ${w0}`);
+      if (w0 < DG1B_AMOUNT) return;
+      const L0 = await eL();
+      const c0 = await contractEbt(dn);
+      await ebt.callTx.redeem(...(await redeemArgs(DG1B_AMOUNT, 1n, { float: 0n, outstanding: 0n, epoch: 0n }, me)));
+      await waitFor('the redemption in the indexer', async () => BigInt((await eL())._redemptionCount) > BigInt(L0._redemptionCount));
+      await waitFor('the wallet balance', async () => (await walletEbt(dn)) <= w0 - DG1B_AMOUNT, 180_000).catch(() => {});
+      const L1 = await eL();
+      const w1 = await walletEbt(dn);
+      const c1 = await contractEbt(dn);
+      GATE.step('DG-1b', `redeem of exactly ${DG1B_AMOUNT} EBT from the caller's wallet lands`, BigInt(L1._redemptionCount) === BigInt(L0._redemptionCount) + 1n, `redemptions ${L0._redemptionCount} -> ${L1._redemptionCount}`);
+      GATE.step('DG-1b', "the caller's EBT balance drops by amount", w0 - w1 === DG1B_AMOUNT, `wallet ${w0} -> ${w1}`);
+      GATE.step('DG-1b', "EBT's own EBT balance rises by amount (locked) and equals _totalRedeemed", c1 - c0 === DG1B_AMOUNT && c1 === BigInt(L1._totalRedeemed),
+        `contract ${c0} -> ${c1}, _totalRedeemed ${L1._totalRedeemed}`);
+      GATE.step('DG-1b', '_totalSupply drops by amount', BigInt(L0._totalSupply) - BigInt(L1._totalSupply) === DG1B_AMOUNT, `supply ${L0._totalSupply} -> ${L1._totalSupply}`);
+    });
+
+    // DG-8: KES redemptions against one escrow attestation epoch (the devnet
+    // attestor key signs; the real attestor service is checked at Preprod).
+    let lastEpoch = 0n;
+    const escrowOps = {
+      async setKesRate(/** @type {bigint} */ rate) {
+        const t = nowSec();
+        await approve(dn, EP.councilKesRateHash(self, rate, t));
+        await ebt.callTx.setKesRedemptionRate(rate, t);
+        await waitFor('the KES rate in the indexer', async () => BigInt((await eL())._kesRedemptionRate) === rate);
+      },
+      async epochNow() { let t = nowSec(); if (t <= lastEpoch) t = lastEpoch + 1n; lastEpoch = t; return t; },
+      async redeemKes(/** @type {bigint} */ amount, /** @type {any} */ att) {
+        const n0 = BigInt((await eL())._redemptionCount);
+        const w0 = await walletEbt(dn);
+        await ebt.callTx.redeem(...(await redeemArgs(amount, 0n, att, me)));
+        await waitFor('the redemption in the indexer', async () => BigInt((await eL())._redemptionCount) > n0);
+        await waitFor('the wallet balance', async () => (await walletEbt(dn)) <= w0 - amount, 180_000).catch(() => {});
+      },
+      async redeemed() { return BigInt((await eL())._totalRedeemed); },
+      async epochTotal(/** @type {bigint} */ ep) { const m = (await eL())._escrowRedeemedByEpoch; return m.member(ep) ? BigInt(m.lookup(ep)) : 0n; },
+      async lastRate() { const L = await eL(); return BigInt(L._redemptionLog.lookup(BigInt(L._redemptionCount) - 1n).kesRate); },
+    };
+    await escrowGate(escrowOps, GATE, { rate: 2n, outstanding: 250n, step: 100n });
+    // DG-1b over all redemptions: every redeemed EBT is locked in EBT.
+    if (!GATE.halted) {
+      const c = await contractEbt(dn);
+      const R = BigInt((await eL())._totalRedeemed);
+      GATE.step('DG-1b', "after DG-8 too: EBT's own EBT balance equals _totalRedeemed (no circuit sends EBT out)", c === R, `contract ${c}, _totalRedeemed ${R}`);
+    }
+
+    S.gate = GATE.summary();
+    save();
+    const failed = GATE.failedIds();
+    console.log(`[gate] ${Object.entries(S.gate).map(([id, v]) => `${id} ${/** @type {any} */ (v).result}`).join(', ')}`);
+    if (failed.length) throw new Error(`DEVNET-GATE failed: ${failed.join(', ')}`);
+  },
+
   // Re-run the watcher over the events already on chain.
   async watch(dn) { await watchEvents(dn, 'watch'); },
 
@@ -1148,8 +1434,9 @@ const wanted = process.argv.slice(2);
 if (!wanted.length) { console.error(`usage: stack.mjs <${Object.keys(STAGES).join('|')}|all> ...`); process.exit(2); }
 // 'all': a settle before LD (budget accrued with nobody registered stays in
 // EBT) and one after registration, so the claim has something to mint.
-const ALL = ['council', 'tariff', 'ebt', 'settle', 'ld', 'settle', 'claim', 'service', 'relay', 'watcher', 'attacks', 'rotation'];
-const order = wanted.includes('all') ? ALL : wanted;
+// 'all' (gate-lib.mjs ALL_STAGES): the gate runs last, so its registry and
+// lane changes touch no other stage.
+const order = wanted.includes('all') ? ALL_STAGES : wanted;
 // Every full pass starts on a freshly restarted proof server (Garrett,
 // 2026-11-25: its memory grows across proofs; the node host OOM-killed it mid-pass).
 // DEVNET_PROOF_SERVER_RESTART (required; the shell command that restarts the
@@ -1190,7 +1477,10 @@ const PASS = RUN_ALL ? {
 } : null;
 const writePass = (/** @type {string} */ result, /** @type {string | undefined} */ error) => {
   if (!PASS) return;
+  // DEVNET-GATE: every DG id with pass / fail / not-run, and its steps.
+  const gate = GATE.summary();
   const out = { ...PASS, result, error, finishedAt: new Date().toISOString(),
+    gateResults: Object.fromEntries(Object.entries(gate).map(([id, v]) => [id, v.result])), gate,
     addresses: { council: S.council, tariffRegistry: S.tr, ebt: S.ebt, livingDividend: S.ld } };
   const dir = path.join(ROOT, 'docs', 'devnet-passes');
   fs.mkdirSync(dir, { recursive: true });

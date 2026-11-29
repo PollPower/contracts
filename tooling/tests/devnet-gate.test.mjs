@@ -1,0 +1,154 @@
+// DEVNET-GATE in `stack.mjs all` (Garrett, 2026-11-29): one run covers the
+// gate, every DG id is recorded pass/fail in the pass file, and a negative
+// step passes ONLY when the transaction is refused for the expected reason
+// (the error matched), never on any failure.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  GATE_IDS, ALL_STAGES, errorText, matchesRefusal, expectRefusal, insufficientFundsFor,
+  createGateRecorder, laneGates, escrowGate, amountOfToken,
+} from '../devnet/gate-lib.mjs';
+
+class TaggedInsufficient extends Error {
+  constructor(tokenType) { super('Insufficient funds'); this._tag = 'Wallet.InsufficientFunds'; this.tokenType = tokenType; this.amount = 5n; }
+}
+
+test('DGL-1: the gate ids, and `all` ends with the gate stage', () => {
+  assert.deepEqual(GATE_IDS, ['DG-1', 'DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8']);
+  assert.equal(ALL_STAGES.at(-1), 'gate');
+  assert.equal(ALL_STAGES.filter((s) => s === 'gate').length, 1);
+  for (const s of ['council', 'tariff', 'ebt', 'settle', 'ld', 'claim', 'service', 'relay', 'watcher', 'attacks', 'rotation']) {
+    assert.ok(ALL_STAGES.includes(s), `all still runs ${s}`);
+  }
+});
+
+test('DGL-2: errorText reads messages, tags and fields through the cause chain', () => {
+  const inner = new TaggedInsufficient('ab12');
+  const outer = new Error('callTx failed', { cause: new Error('balancing failed', { cause: inner }) });
+  const t = errorText(outer);
+  for (const s of ['callTx failed', 'balancing failed', 'Insufficient funds', 'Wallet.InsufficientFunds', 'ab12']) assert.ok(t.includes(s), s);
+  assert.equal(errorText('plain'), 'plain');
+});
+
+test('DGL-3: matchesRefusal matches the exact error code only', () => {
+  assert.ok(matchesRefusal(new Error('failed assert: LANE_MIRROR_STALE'), 'LANE_MIRROR_STALE'));
+  assert.ok(matchesRefusal(new Error('x', { cause: new Error('CLASS_MIRROR_STALE') }), 'CLASS_MIRROR_STALE'));
+  assert.ok(!matchesRefusal(new Error('failed assert: CLASS_MIRROR_STALE'), 'LANE_MIRROR_STALE'));
+  assert.ok(!matchesRefusal(new Error('KES_RATE_NOT_SET_YET'), 'KES_RATE_NOT_SET'));
+  assert.ok(!matchesRefusal(new Error('XKES_RATE_NOT_SET'), 'KES_RATE_NOT_SET'));
+});
+
+test('DGL-4: expectRefusal passes only on a refusal with the expected code', async () => {
+  const ok = await expectRefusal(async () => { throw new Error('failed assert: LANE_TOTAL_MISMATCH'); }, 'LANE_TOTAL_MISMATCH');
+  assert.equal(ok.ok, true);
+  const other = await expectRefusal(async () => { throw new Error('proof server unreachable'); }, 'LANE_TOTAL_MISMATCH');
+  assert.equal(other.ok, false, 'any other failure is NOT a pass');
+  assert.match(other.why, /another reason/);
+  const accepted = await expectRefusal(async () => ({ public: { status: 'SucceedEntirely' } }), 'LANE_TOTAL_MISMATCH');
+  assert.equal(accepted.ok, false, 'an accepted transaction fails the step');
+  assert.match(accepted.why, /accepted/);
+  const failedOnChain = await expectRefusal(async () => ({ public: { status: 'FailFallible' } }), 'LANE_TOTAL_MISMATCH');
+  assert.equal(failedOnChain.ok, false, 'an on-chain failure without the code is not the expected refusal');
+});
+
+test('DGL-5: insufficientFundsFor needs the wallet refusal for the EBT token type', () => {
+  const ebt = 'AB'.repeat(32);
+  assert.equal(insufficientFundsFor(new Error('wrap', { cause: new TaggedInsufficient(`0x${ebt.toLowerCase()}`) }), ebt).ok, true);
+  assert.equal(insufficientFundsFor(new Error('wrap', { cause: new TaggedInsufficient('00'.repeat(32)) }), ebt).ok, false, 'another token (NIGHT)');
+  const dust = new Error('x'); /** @type {any} */ (dust)._tag = 'Wallet.InsufficientDustForFee';
+  assert.equal(insufficientFundsFor(dust, ebt).ok, false, 'no DUST for the fee is not the EBT refusal');
+  assert.equal(insufficientFundsFor(new Error('proof server unreachable'), ebt).ok, false);
+  // Wrapped as text only: still the refusal when the text names the EBT token.
+  assert.equal(insufficientFundsFor(new Error(`Insufficient funds {"tokenType":"${ebt.toLowerCase()}"}`), ebt).ok, true);
+  assert.equal(insufficientFundsFor(new Error('Insufficient funds'), ebt).ok, false, 'text without the token type');
+});
+
+test('DGL-5b: the wallet error as Effect.runPromise rejects it (FiberFailure, cause behind a Symbol)', () => {
+  const ebt = 'cd'.repeat(32);
+  const fiberFailure = (/** @type {any} */ error) => {
+    const f = new Error('Insufficient funds');
+    f.name = '(FiberFailure) InsufficientFundsError';
+    /** @type {any} */ (f)[Symbol.for('effect/Runtime/FiberFailure/Cause')] = { _tag: 'Sequential', left: { _tag: 'Empty' }, right: { _tag: 'Fail', error } };
+    return f;
+  };
+  assert.equal(insufficientFundsFor(fiberFailure(new TaggedInsufficient(ebt)), ebt).ok, true);
+  assert.equal(insufficientFundsFor(new Error('callTx', { cause: fiberFailure(new TaggedInsufficient(ebt)) }), ebt).ok, true);
+  assert.equal(insufficientFundsFor(fiberFailure(new TaggedInsufficient('00'.repeat(32))), ebt).ok, false);
+});
+
+test('DGL-5c: amountOfToken reads a contract balance (Map, TokenType keys) and a wallet balance (Record, hex keys)', () => {
+  const ebt = 'ef'.repeat(32);
+  const m = new Map([[{ tag: 'unshielded', raw: '00'.repeat(32) }, 7n], [{ tag: 'unshielded', raw: ebt }, 42n]]);
+  assert.equal(amountOfToken(m, ebt), 42n);
+  assert.equal(amountOfToken(m, `0x${ebt.toUpperCase()}`), 42n);
+  assert.equal(amountOfToken({ [ebt]: 5n, ['00'.repeat(32)]: 9n }, ebt), 5n);
+  assert.equal(amountOfToken(new Map(), ebt), 0n);
+  assert.equal(amountOfToken(undefined, ebt), 0n);
+  assert.equal(amountOfToken(new Map([[{ tag: 'shielded', raw: ebt }, 3n]]), ebt), 0n, 'a shielded token of the same raw type is not unshielded EBT');
+});
+
+test('DGL-6: the recorder: a DG passes only when it has steps and all pass; unreached ids are not-run', async () => {
+  const g = createGateRecorder({ log: () => {} });
+  g.step('DG-1', 'refused', true, 'ok');
+  g.step('DG-1b', 'lands', true, '');
+  g.step('DG-1b', 'balance', false, 'off by one');
+  await g.run('DG-3b', async () => { throw new Error('node went away'); });
+  const s = g.summary();
+  assert.equal(s['DG-1'].result, 'pass');
+  assert.equal(s['DG-1b'].result, 'fail');
+  assert.equal(s['DG-3b'].result, 'fail');
+  assert.match(s['DG-3b'].steps[0].detail, /node went away/);
+  assert.equal(s['DG-8'].result, 'not-run');
+  assert.deepEqual(Object.keys(s), GATE_IDS);
+  assert.equal(g.ok(), false);
+  assert.deepEqual(g.failedIds(), ['DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8']);
+  assert.throws(() => g.step('DG-9', 'x', true, ''), /unknown gate id/);
+});
+
+test('DGL-7: after an unexpected error the scenario stops: later DGs are not-run', async () => {
+  const g = createGateRecorder({ log: () => {} });
+  const ran = [];
+  await g.run('DG-3b', async () => { ran.push('3b'); throw new Error('boom'); });
+  await g.run('DG-4', async () => { ran.push('4'); });
+  assert.deepEqual(ran, ['3b']);
+  assert.equal(g.summary()['DG-4'].result, 'not-run');
+});
+
+/** Fake lane ops: a settle that never refuses (so every negative step must FAIL). */
+const permissiveLaneOps = () => {
+  let supply = 0n;
+  const ops = {
+    amount: 10n, retune: async () => {}, sync: async () => {}, mirrorRetune: async () => {},
+    registerLane2: async () => {}, advanceEpoch: async () => {}, mirrorLane2: async () => {}, retireLane2: async () => {},
+    settle: async () => { supply += 10n; return { split: { lanes: [1n, 1n, 0n, 0n] } }; },
+    supply: async () => supply,
+  };
+  return ops;
+};
+
+test('DGL-8 (negative): lane gates fail when settle is never refused', async () => {
+  const g = createGateRecorder({ log: () => {} });
+  await laneGates(permissiveLaneOps(), g, { base: {}, wide: {} });
+  const s = g.summary();
+  for (const id of ['DG-3b', 'DG-4', 'DG-3']) assert.equal(s[id].result, 'fail', id);
+});
+
+test('DGL-9 (negative): lane gates fail when settle is refused for the WRONG reason', async () => {
+  const ops = { ...permissiveLaneOps(), settle: async () => { throw new Error('failed assert: SCHEDULE_NOT_LIVE'); } };
+  const g = createGateRecorder({ log: () => {} });
+  await laneGates(ops, g, { base: {}, wide: {} });
+  assert.equal(g.summary()['DG-3b'].result, 'fail');
+  assert.match(g.summary()['DG-3b'].steps[0].detail, /another reason/);
+});
+
+test('DGL-10 (negative): the escrow gate fails when redeem never refuses', async () => {
+  let redeemed = 0n;
+  const ops = {
+    setKesRate: async () => {}, epochNow: (() => { let t = 100n; return async () => (t += 10n); })(),
+    redeemKes: async (/** @type {bigint} */ a) => { redeemed += a; },
+    redeemed: async () => redeemed, epochTotal: async () => 0n, lastRate: async () => 2n,
+  };
+  const g = createGateRecorder({ log: () => {} });
+  await escrowGate(ops, g, { rate: 2n, outstanding: 250n, step: 100n });
+  assert.equal(g.summary()['DG-8'].result, 'fail');
+});

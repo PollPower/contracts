@@ -8,6 +8,18 @@ it does not balance transactions, price blocks or prove.
 Record each result (pass record under `docs/devnet-passes/`, plus the tx hash
 or the refusal) next to the entry on the day.
 
+**One run covers the gate** (2026-11-29): `stack.mjs all` ends with the `gate`
+stage (`tooling/devnet/gate-lib.mjs`), which runs DG-1, DG-1b, DG-3b, DG-4,
+DG-3 and DG-8 and writes each id's pass / fail / not-run, with its steps, into
+the pass record (`gateResults`, `gate`). The run fails unless all six pass. A
+negative step passes only when refused for the expected reason: the contract's
+error code, or for DG-1 the wallet's insufficient-funds refusal for EBT's own
+token type; any other failure fails the step. The lane and escrow scenarios
+run first on the in-memory contracts (`tests/contract/devnet-gate-scenario.test.mjs`).
+DG-2 and DG-6 are covered by the existing stages (`settle`, `service`,
+`tariff` / `ebt` / `attacks`). DG-5 and DG-7 stay manual. DG-8 on the devnet
+uses the devnet attestor key, not the attestor service.
+
 | # | Test | Pass condition | Why devnet |
 |---|---|---|---|
 | DG-1 | **redeem with no EBT supplied by the caller** | Refused: the transaction does not balance (the EBT `receiveUnshielded(amount)` input is not covered); no ledger change, `_totalSupply` and `_totalRedeemed` unchanged. | The harness only shows the call's effects (an unshielded input of `amount`, no outputs; `tests/contract/redeem-burn.test.mjs` RB-1-1); balancing is enforced by the ledger. |
