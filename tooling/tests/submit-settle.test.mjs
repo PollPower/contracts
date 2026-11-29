@@ -44,3 +44,25 @@ test('SS-4 (negative): gives up after the attempts, with the last error', async 
   }), /ETIMEDOUT 3/);
   assert.equal(submits, 3);
 });
+
+test('SS-5 (negative): a retry refused with "Session already settled" means an earlier attempt landed (indexer lag), not a failure', async () => {
+  let submits = 0;
+  const r = await submitSettleWithRetry({
+    args: [1], sleep: noSleep, log: quiet,
+    alreadySettled: async () => false,                 // the indexer has not caught up with attempt 1 yet
+    submit: async () => {
+      submits++;
+      if (submits === 1) throw new Error('timeout waiting for finalization');   // attempt 1 landed anyway
+      throw new Error('failed assert: Session already settled');
+    },
+  });
+  assert.deepEqual(r, { status: 'already-settled', attempts: 2 });
+  assert.equal(submits, 2, 'no third submit');
+});
+
+test('SS-6 (negative): "Session already settled" on the FIRST attempt is still a refusal (this call never submitted it)', async () => {
+  await assert.rejects(submitSettleWithRetry({
+    args: [1], sleep: noSleep, log: quiet, alreadySettled: async () => false,
+    submit: async () => { throw new Error('failed assert: Session already settled'); },
+  }), /Session already settled/);
+});

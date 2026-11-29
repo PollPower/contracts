@@ -25,29 +25,61 @@ import { channelsFromEnv } from './alert-channels.mjs';
 /** @type {any} */ (globalThis).WebSocket ??= WebSocket;
 
 /**
- * One watcher bound to an EBT through a public data provider.
- * @param {{ publicDataProvider: any, ebtBuildDir: string, ebtAddress: string, sinks: any[], stateFile: string, log?: any }} o
+ * Each pass reads events from the last pass's chain tip minus this many blocks
+ * (not from genesis). The overlap covers indexer lag; events already handled
+ * are skipped by id, so the overlap never re-alerts.
  */
-export async function createSettleWatcherService({ publicDataProvider, ebtBuildDir, ebtAddress, sinks, stateFile, log = console }) {
-  const mod = await import(pathToFileURL(path.join(ebtBuildDir, 'contract', 'index.js')).href);
-  const ledger = async () => {
-    const read = await publicDataProvider.queryContractState(ebtAddress);
-    if (!read) throw new Error(`EBT ${ebtAddress}: no state from the indexer`);
-    return mod.ledger(read.contractState.deserialize({ v9: ContractState }).data);
+export const SCAN_REWIND_BLOCKS = 20;
+
+/**
+ * One watcher bound to an EBT through a public data provider.
+ * `readLedger` (tests) replaces reading EBT's ledger through the indexer and `ebtBuildDir`.
+ * @param {{ publicDataProvider: any, ebtBuildDir?: string, ebtAddress: string, sinks: any[], stateFile: string,
+ *   readLedger?: () => Promise<any>, log?: any }} o
+ */
+export async function createSettleWatcherService({ publicDataProvider, ebtBuildDir, ebtAddress, sinks, stateFile, readLedger, log = console }) {
+  if (!readLedger) {
+    if (!ebtBuildDir) throw new Error('ebtBuildDir is required');
+    const mod = await import(pathToFileURL(path.join(ebtBuildDir, 'contract', 'index.js')).href);
+    readLedger = async () => {
+      const read = await publicDataProvider.queryContractState(ebtAddress);
+      if (!read) throw new Error(`EBT ${ebtAddress}: no state from the indexer`);
+      return mod.ledger(read.contractState.deserialize({ v9: ContractState }).data);
+    };
+  }
+  const ledgerRead = readLedger;
+  // Within a pass the ledger is read once, lazily: after the events are
+  // fetched, so a chip registered just before its first settle is found.
+  /** @type {Promise<any> | null} */ let passLedger = null;
+  let inPass = false;
+  const ledger = () => (inPass ? (passLedger ??= ledgerRead()) : ledgerRead());
+  const chipLookup = async (/** @type {Uint8Array} */ pk) => { const L = await ledger(); return L._chips.member(pk) ? L._chips.lookup(pk) : null; };
+  const watcher = createWatcher({ chipLookup, sinks, stateFile, log });
+  /** Runs `fn` as one pass: one ledger read shared by every lookup in it. */
+  const withPass = async (/** @type {() => Promise<any>} */ fn) => {
+    inPass = true; passLedger = null;
+    try { return await fn(); } finally { inPass = false; passLedger = null; }
   };
-  const watcher = createWatcher({
-    chipLookup: async (pk) => { const L = await ledger(); return L._chips.member(pk) ? L._chips.lookup(pk) : null; },
-    sinks, stateFile, log,
-  });
   return {
     watcher,
-    /** One pass: retry undelivered alerts, then check every new event. */
-    async pass() {
-      await watcher.retryPending();
+    chipLookup,
+    inPass: withPass,
+    /**
+     * One pass: check every new event first (so an old backlog never delays a
+     * new alert), then retry undelivered alerts. A channel that fails is
+     * skipped for the rest of the pass.
+     */
+    pass: () => withPass(async () => {
+      const down = new Set();
+      const tip = await publicDataProvider.queryBlock().catch(() => null);   // read BEFORE the events: nothing between is missed
+      const from = watcher.state().scanFromBlock ?? 0;
       const events = [];
-      for await (const e of getAllContractEvents(publicDataProvider, { contractAddress: ebtAddress, types: ['Misc'] })) events.push(e);
-      return watcher.process(events);
-    },
+      const filter = { contractAddress: ebtAddress, types: ['Misc'], ...(from > 0 ? { fromBlock: from } : {}) };
+      for await (const e of getAllContractEvents(publicDataProvider, filter)) events.push(e);
+      const r = await watcher.process(events, { down, scanFromBlock: tip ? Math.max(0, tip.height - SCAN_REWIND_BLOCKS) : undefined });
+      await watcher.retryPending({ down });
+      return r;
+    }),
   };
 }
 

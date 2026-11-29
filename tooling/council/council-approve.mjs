@@ -137,7 +137,7 @@ async function main() {
 
   const psPassword = privateStatePassword(process.env, dry ? { devnetDefault: 'Local-Devnet-Only-1' } : {});   // never printed
   // Transactions: the deploy wallet (persisted state, G3b) or the devnet genesis wallet.
-  const { openPersistentWallet } = await import('../wallet/wallet-state.mjs');
+  const { openPersistentWallet, closeWalletQuietly } = await import('../wallet/wallet-state.mjs');
   const { openNetwork, join } = await import('../deploy/network.mjs');
   let wallet;
   if (dry) {
@@ -169,7 +169,7 @@ async function main() {
       console.log(`${tag} executed in ${((Date.now() - t0) / 1000).toFixed(0)}s: EBT ${p.ebt} now binds Living Dividend ${bound}`);
     }
   } finally {
-    if ('close' in wallet) { await wallet.close(); console.log(`${tag} wallet state saved`); }
+    await closeWalletQuietly(wallet, { tag });   // a failed save is a warning; it never reports an executed action as failed
   }
 }
 

@@ -13,7 +13,8 @@
 //
 // Env: MIDNIGHT_* (network), LD_RELAYER_WALLET_SEED (fee wallet; never logged),
 // LD_ADDRESS, EBT_ADDRESS, LD_BUILD_DIR, EBT_BUILD_DIR, LD_RELAYER_PORT,
-// MIDNIGHT_PRIVATE_STATE_PASSWORD.
+// MIDNIGHT_PRIVATE_STATE_PASSWORD_FILE (owner-only file; preferred) or
+// MIDNIGHT_PRIVATE_STATE_PASSWORD, through tooling/wallet/private-state-password.mjs.
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { WebSocket } from 'ws';
@@ -21,6 +22,7 @@ import { loadNetworkConfig, describeNetwork } from '../midnight-network.mjs';
 import { createWallet, createProviders } from '../midnight-providers.mjs';
 import { withCrossContract } from '../xc-providers.mjs';
 import { createLdRelay } from './ld-relay.mjs';
+import { privateStatePassword } from '../wallet/private-state-password.mjs';
 
 /** @type {any} */ (globalThis).WebSocket ??= WebSocket;
 
@@ -61,11 +63,12 @@ export function createRelayerHandler(/** @type {any} */ relay, /** @type {string
 async function main() {
   const env = process.env;
   const need = (/** @type {string} */ k) => { const v = env[k]; if (!v) throw new Error(`${k} is required`); return v; };
+  const psPassword = privateStatePassword(env);   // _FILE (preferred) or the plain variable; never logged
   const net = loadNetworkConfig(env);
   const ctx = await createWallet(need('LD_RELAYER_WALLET_SEED'), net);
   const base = await createProviders(ctx, net, {
     zkConfigDir: need('LD_BUILD_DIR'), privateStateStoreName: env.LD_RELAYER_PRIVATE_STATE_STORE ?? 'pp-ld-relayer',
-    privateStatePassword: env.MIDNIGHT_PRIVATE_STATE_PASSWORD ?? '',
+    privateStatePassword: psPassword,
   });
   const providers = withCrossContract(base, net, { ownBuildDir: need('LD_BUILD_DIR'), callees: [{ address: need('EBT_ADDRESS'), buildDir: need('EBT_BUILD_DIR') }] });
   const relay = await createLdRelay({ providers, ldBuildDir: need('LD_BUILD_DIR'), ldAddress: need('LD_ADDRESS'), indexerUrl: net.indexer });

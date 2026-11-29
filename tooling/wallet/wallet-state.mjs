@@ -157,19 +157,17 @@ export async function openPersistentWallet({ seedHex, net, stateFile, saveEveryM
   await wallet.start(seeds);
   log(`[wallet-state] ${restored ? 'resumed from' : 'no state yet, full sync; will save to'} ${abs}`);
 
-  let saving = Promise.resolve();
-  const save = () => {
-    saving = saving.then(async () => {
-      const snapshot = {
-        shielded: await wallet.shielded.serializeState(),
-        unshielded: await wallet.unshielded.serializeState(),
-        dust: await wallet.dust.serializeState(),
-        txHistory: await txHistoryStorage.serialize(),
-      };
-      writeStateFile(abs, encryptState(snapshot, seedHex, net.networkId, stateSource(net)));
-    });
-    return saving;
-  };
+  const saver = stateSaver({
+    snapshot: async () => ({
+      shielded: await wallet.shielded.serializeState(),
+      unshielded: await wallet.unshielded.serializeState(),
+      dust: await wallet.dust.serializeState(),
+      txHistory: await txHistoryStorage.serialize(),
+    }),
+    write: (snapshot) => { writeStateFile(abs, encryptState(snapshot, seedHex, net.networkId, stateSource(net))); },
+    stop: async () => { await /** @type {any} */ (wallet).stop?.(); },
+  });
+  const { save } = saver;
   const timer = setInterval(() => { save().catch((e) => log(`[wallet-state] periodic save failed: ${e?.message ?? e}`)); }, saveEveryMs);
   timer.unref();
   // Save once the wallet first reports synced, so the expensive part is kept at once.
@@ -179,8 +177,48 @@ export async function openPersistentWallet({ seedHex, net, stateFile, saveEveryM
     .catch(() => { /* stopped before sync */ });
   const close = async () => {
     clearInterval(timer);
-    await save();
-    await /** @type {any} */ (wallet).stop?.();
+    await saver.close();
   };
   return { wallet, unshieldedKeystore, save, close, restored: Boolean(restored), stateFile: abs, firstSynced };
+}
+
+/**
+ * Serial saves that survive a failure: each save() runs after the previous
+ * one has settled, whether it succeeded or not, so one transient error (disk
+ * full, a snapshot taken mid-update) never blocks the saves after it. Each
+ * save() still rejects with its own error. close() makes a final save and
+ * stops the wallet even when that save fails (then rethrows the save error).
+ * @template T
+ * @param {{ snapshot: () => Promise<T>, write: (snapshot: T) => void, stop: () => Promise<void> }} o
+ */
+export function stateSaver({ snapshot, write, stop }) {
+  /** @type {Promise<void>} */ let tail = Promise.resolve();
+  const save = () => {
+    const run = tail.then(async () => { write(await snapshot()); });
+    tail = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const close = async () => {
+    try { await save(); } finally { await stop(); }
+  };
+  return { save, close };
+}
+
+/**
+ * Closes a wallet context in a `finally` without hiding the step's result: a
+ * failed state save is logged as a warning, never thrown, so the step's own
+ * error (or success) is what the caller sees. A context without close()
+ * (the devnet master wallet) needs nothing. Returns true when state was saved.
+ * @param {any} ctx @param {{ tag: string, log?: (s: string) => void, warn?: (s: string) => void }} o
+ */
+export async function closeWalletQuietly(ctx, { tag, log = (s) => console.log(s), warn = (s) => console.error(s) }) {
+  if (!ctx || !('close' in ctx)) return true;
+  try {
+    await ctx.close();
+    log(`${tag} wallet state saved`);
+    return true;
+  } catch (e) {
+    warn(`${tag} WARNING: wallet state NOT saved: ${String(/** @type {any} */ (e)?.message ?? e).slice(0, 200)}; the next run resumes from the last good save`);
+    return false;
+  }
 }

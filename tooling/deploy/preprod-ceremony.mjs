@@ -197,7 +197,7 @@ async function main() {
   // G3b: the deploy wallet resumes from its encrypted state file, so only the
   // first start ever syncs from genesis. The dry run does the same with the
   // devnet genesis wallet when given --wallet-state <file> (outside the repo).
-  const { openPersistentWallet } = await import('../wallet/wallet-state.mjs');
+  const { openPersistentWallet, closeWalletQuietly } = await import('../wallet/wallet-state.mjs');
   let wallet;
   if (dry) {
     const dw = await import('../devnet/devnet-wallet.mjs');
@@ -210,8 +210,9 @@ async function main() {
   } else {
     wallet = await openPersistentWallet({ seedHex: deployWalletSeed(), net, stateFile: walletStateFile() });
   }
-  // Keep the wallet state however the step ends (a failed step resumes from it).
-  const keepState = async () => { if ('close' in wallet) { await wallet.close(); console.log(`${tag} wallet state saved`); } };
+  // Keep the wallet state however the step ends (a failed step resumes from
+  // it). A failed save is a warning: it never replaces the step's own result.
+  const keepState = () => closeWalletQuietly(wallet, { tag });
   const dn = await openNetwork({ net, ctx: wallet, storeName: dry ? 'pp-ceremony-dryrun' : 'pp-preprod-deploy',
     password: psPassword });   // Preprod: MIDNIGHT_PRIVATE_STATE_PASSWORD_FILE (owner-only); dry run: the devnet stack's local-only default
   if (rec.council) dn.bind(rec.council, 'multisig-v8');

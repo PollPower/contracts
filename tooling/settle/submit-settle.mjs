@@ -8,8 +8,11 @@
 // chain: if the session is already in EBT's _settledSessions, the earlier
 // attempt landed (e.g. it timed out locally after submission) and nothing is
 // resubmitted. A contract assertion (Bad HAT signature, CHIP_*, SPLIT_OFF_CLASS,
-// ...) is permanent: no retry.
+// ...) is permanent: no retry. "Session already settled" on a retry means an
+// earlier attempt landed (the indexer had not caught up), so it is reported as
+// already-settled; on the first attempt it is a refusal like any other.
 
+const ALREADY_SETTLED = /Session already settled/;
 const PERMANENT = /failed assert|Bad HAT signature|CHIP_|SPLIT_OFF_CLASS|AMOUNT_NOT_CHIP_METERED|Session already settled|SCHEDULE_NOT_LIVE|CLASS_NOT_LIVE|PRODUCER_NOT_ATTESTED|OPERATOR_DEFEDERATED|LANE_|SLICE_OFF_POLICY/;
 
 /**
@@ -37,6 +40,12 @@ export async function submitSettleWithRetry({ submit, alreadySettled, args, atte
     } catch (e) {
       lastErr = e;
       const msg = String(/** @type {any} */ (e)?.message ?? e);
+      // On a retry, "already settled" is attempt i-1 landing while the indexer
+      // lagged behind the alreadySettled() check: success, not a refusal.
+      if (i > 1 && ALREADY_SETTLED.test(msg)) {
+        log.log(`[settle] attempt ${i} refused as already settled: an earlier attempt landed`);
+        return { status: 'already-settled', attempts: i };
+      }
       if (PERMANENT.test(msg)) throw e;                        // the contract said no: retrying cannot help
       log.log(`[settle] attempt ${i}/${attempts} failed (${msg.slice(0, 120)})${i < attempts ? '; retrying' : ''}`);
       if (i < attempts) await wait(baseDelayMs * 2 ** (i - 1));

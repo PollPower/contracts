@@ -18,6 +18,7 @@ import { serialProofProvider } from '../proving/serial-proof-provider.mjs';
 import { loadNetworkConfig, describeNetwork } from '../midnight-network.mjs';
 import { createWallet, createProviders } from '../midnight-providers.mjs';
 import { createEbtSettleChain } from './ebt-settle-chain.mjs';
+import { privateStatePassword } from '../wallet/private-state-password.mjs';
 
 /** @type {any} */ (globalThis).WebSocket ??= WebSocket;
 
@@ -32,13 +33,16 @@ export async function openEbtSettleChain({
   if (!registryAddress || !registryBuildDir) {
     throw new Error('REGISTRY_GATE_REQUIRED: set TARIFF_REGISTRY_ADDRESS and TARIFF_REGISTRY_BUILD_DIR for the settle adapter');
   }
+  // MIDNIGHT_PRIVATE_STATE_PASSWORD_FILE (preferred) or MIDNIGHT_PRIVATE_STATE_PASSWORD;
+  // checked before any network or wallet work. Never logged.
+  const psPassword = privateStatePassword(env);
   const net = loadNetworkConfig(env);
   log.log(`[settle-chain] ${describeNetwork(net)}; EBT ${ebtAddress}; TariffRegistry ${registryAddress}`);
   const ctx = await createWallet(walletSeedHex, net);
   const providers = await createProviders(ctx, net, {
     zkConfigDir: ebtBuildDir,
     privateStateStoreName: env.SETTLE_PRIVATE_STATE_STORE ?? 'pp-settle-service',
-    privateStatePassword: env.MIDNIGHT_PRIVATE_STATE_PASSWORD ?? '',
+    privateStatePassword: psPassword,
   });
   // Cross-contract: EBT.syncRegistryRoot calls the TariffRegistry's actionLogAnchor.
   const trAddr = String(registryAddress).replace(/^0x/, '').toLowerCase();
