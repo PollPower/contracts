@@ -1,0 +1,90 @@
+# Redeploy checklist (EBT v8 / TariffRegistry v1 review fixes)
+
+The 2026-11-26 Preprod suite (Multisig v8, TariffRegistry v1, EBT v8, Living
+Dividend v3) is replaced by a redeploy carrying the internal review fixes on
+`fix/ultrareview-ledger9`. The redeploy ceremony itself (devnet pass, deploy,
+finalize, council binding, G16 setup) follows the usual runbooks. This list
+covers what changes in public, and when.
+
+## Redeploy day: public updates
+
+Do these after the new suite is deployed, finalized and verified read-only.
+
+- [ ] **Push `fix/ultrareview-ledger9`.** Only on redeploy day, not before:
+      the fix commits describe the bugs in the 2026-11-26 deployment.
+- [ ] **contracts README:** "Current deployment" section and the on-chain
+      address table point at the new suite.
+- [ ] **DEPLOYMENTS.md:** mark the 2026-11-26 suite superseded (replaced after
+      an internal review; keep its addresses and explorer links as history) and
+      add the new suite with addresses, explorer links, dates and the devnet
+      pass record.
+- [ ] **REVIEW.md:** update if it names the old addresses. (As of `6426de6`
+      it doesn't; check again on the day.)
+- [ ] **CROSS-APP-CONTRACTS.md (§A address table):** new addresses, and the
+      2026-11-26 ones listed as superseded.
+- [ ] **GitHub Release for the new deployment:** tag the deploy commit
+      (`preprod-<deploy date>`). Adapt the notes from the 2026-11-26 draft
+      (`release-preprod-2026-11-26.md`, kept off-repo with the council files)
+      and add one line saying this deployment replaces the 2026-11-26 one after
+      an internal review. Keep the `preprod-2026-11-26` tag as it is; it gets
+      no release.
+- [ ] **PollPower/whitepaper README:** change "live on Midnight Preprod since
+      2026-11-26" to the new deploy date.
+- [ ] **meter-authority-service:** re-vendor the new EBT v8 build
+      (`contract/index.js`, `index.d.ts`) into `vendor/ebt-v8/`, copy its
+      `keys/manualReissue.verifier` and `keys/settle.verifier` into
+      `test/fixtures/`, and update the address, commit and hashes in
+      `vendor/ebt-v8/SOURCE.md` (see its "After an EBT redeploy" section).
+      Until then `void-reissue` refuses every void with `chain_unverified`.
+- [ ] **Notify Joi:** new addresses plus the interface changes below
+      (`notify-joi.ps1`, category contract, impacts on the API, apps and
+      meter-authority-service).
+
+## Interface changes since the 2026-11-26 deployment
+
+From `03c0763..fix/ultrareview-ledger9`; callers and off-chain mirrors must
+match the new build.
+
+EBT v8:
+
+- **redeem** takes the caller's EBT (`receiveUnshielded`). The tokens stay
+  locked in the EBT (no circuit sends EBT out) and `_totalSupply` drops.
+  Before, it checked the EBT's own balance.
+- **KES redemption rate** is set by the council: new
+  `setKesRedemptionRate(rate, currentTime)` and `councilKesRateHash(self,
+  rate, currentTime)`, CAL-2 band (`KES_RATE_OUT_OF_BAND`). A KES redemption
+  fails `KES_RATE_NOT_SET` until the rate is set. `RedemptionEntry` gains
+  `kesRate` (0 for kWh); `fiatValueAtMint` is audit-only.
+- **manualReissue** gains `executedAt` (owner-signed, must be recent; drives
+  the cooldown and is stored as `reissuedAt`). The owner digest changes, so
+  owner-sign tooling must use the new build (`tooling/owner/owner-sign.mjs`).
+- **Escrow attestations** accumulate: `_escrowRedeemedByAttestation` tracks the
+  KES redeemed against each attestation, and redeem requires
+  trustFloat >= outstanding + redeemed so far + this redemption. New checks:
+  `ESCROW_ATTESTATION_SUPERSEDED` (epoch below `_latestEscrowEpoch`),
+  `ESCROW_ATTESTATION_FUTURE`, and age measured against block time.
+- **Off-chain lane slices** (`remittanceMode != 1`) are excluded from
+  `_totalSupply` and accrued per lane in `_offchainRemitAccrued`.
+- New ledger fields: `_rootSyncCount`, `_rootBySync`, `_syncOfRoot`,
+  `_escrowRedeemedByAttestation`, `_latestEscrowEpoch`, `_kesRedemptionRate`,
+  `_offchainRemitAccrued`.
+
+EBT v8 and TariffRegistry v1:
+
+- **Timestamps:** `TIME_SKEW` 300 -> 3600 s. Caller timestamps must not be in
+  the future and must be newer than block time minus `TIME_SKEW`
+  (`STALE_TIMESTAMP`). Cooldowns are measured in block time and can run up to
+  `TIME_SKEW` past nominal (retune about 61 min, reissue about 2 h).
+- **Registry root window:** event proofs are accepted against any of the last
+  `REGISTRY_ROOT_WINDOW` (64) synced roots, not only the latest mirror
+  (`EVENT_PROOF_INVALID` otherwise).
+- **retuneClass cooldown:** stamp >= previous stamp + 60 s, plus freshness.
+
+TariffRegistry v1:
+
+- **registerSchedule** refuses an existing `scheduleId`
+  (`SCHEDULE_ALREADY_REGISTERED`).
+
+The new build has new verifier keys for every changed circuit, so tooling
+that pins verifier-key hashes (ceremony `expectedVk`, `checkFinalized`,
+meter-authority-service) must take them from the new build.
