@@ -11,7 +11,8 @@
 import * as RT from '@midnight-ntwrk/compact-runtime';
 
 /** The DEVNET-GATE entries the `gate` stage records, in run order. */
-export const GATE_IDS = ['DG-1', 'DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8'];
+// DG-1c last: its rejected transaction leaves a DUST coin booked in the wallet until its TTL.
+export const GATE_IDS = ['DG-1', 'DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8', 'DG-1c'];
 
 /**
  * `stack.mjs all`: a settle before LD (budget accrued with nobody registered
@@ -102,6 +103,38 @@ export function insufficientFundsFor(/** @type {any} */ e, /** @type {string} */
   const t = errorText(e);
   if (/insufficient funds/i.test(t) && normHex(t).includes(want)) return { ok: true, why: 'wallet refused to balance: insufficient funds of EBT (from the error text)' };
   return { ok: false, why: `not the wallet's insufficient-funds refusal for EBT: ${t.replace(/\s+/g, ' ').slice(0, 300)}` };
+}
+
+/**
+ * The node's codes for the ledger refusing an unbalanced transaction, from
+ * midnight-node ledger/src/ledger_9/types.rs at 86774edf (tag toolkit-2.1.101 /
+ * runtime-2.1.100), returned by pallet-midnight's validate_unsigned as
+ * InvalidTransaction::Custom(code):
+ *   138 MalformedError::BalanceCheckOverspend: ledger-v9's well-formedness
+ *       check ("invalid balance {v} for token {t} in segment {s}; balance must
+ *       be positive"; what the ledger raises, tooling/tests DGL-11);
+ *   126 MalformedError::Unbalanced: the older variant (the ledger source marks
+ *       it "Think this is unused now?"), the same property if it ever fires.
+ */
+export const NODE_UNBALANCED_CODES = new Map([[138, 'BalanceCheckOverspend'], [126, 'Unbalanced']]);
+/** Substrate's author RPC code for a transaction its pool refused as invalid (POOL_INVALID_TX). */
+export const POOL_INVALID_TX = 1010;
+
+/**
+ * DG-1c: the NODE refused the transaction as unbalanced: its pool's invalid-
+ * transaction refusal (1010) carrying a ledger balance-check code (Custom 138, or 126).
+ * @returns {{ ok: boolean, why: string }}
+ */
+export function nodeRejectedUnbalanced(/** @type {any} */ e) {
+  for (const x of errorNodes(e)) {
+    if (typeof x !== 'object' || x.code !== POOL_INVALID_TX) continue;
+    const t = `${x.message ?? ''} ${typeof x.data === 'string' ? x.data : jsonSafe(x.data)}`;
+    const m = /Custom error: ([0-9]+)(?![0-9])/.exec(t);
+    const name = m ? NODE_UNBALANCED_CODES.get(Number(m[1])) : undefined;
+    if (name) return { ok: true, why: `node refused: ${POOL_INVALID_TX} Invalid Transaction, Custom error: ${m?.[1]} (ledger ${name})` };
+    return { ok: false, why: `node refused as invalid, but not as unbalanced: ${t.replace(/\s+/g, ' ').slice(0, 200)}` };
+  }
+  return { ok: false, why: `not the node's unbalanced refusal: ${errorText(e).replace(/\s+/g, ' ').slice(0, 300)}` };
 }
 
 /** EBT's unshielded token: tokenType(pad(32, "pollpower:ebt:v8:epoch1"), self) (ebtColor()). */

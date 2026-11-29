@@ -131,6 +131,6 @@ test('DGS-5: ebtTokenTypeHex is the token redeem takes (DG-1 expects the wallet 
   assert.equal(amountOfToken(w.ebt.effects().unshieldedInputs, hexOf), 10n);
 });
 
-test('DGS-4: the gate ids the stage records are exactly DEVNET-GATE DG-1, 1b, 3b, 4, 3, 8', () => {
-  assert.deepEqual(GATE_IDS, ['DG-1', 'DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8']);
+test('DGS-4: the gate ids the stage records are exactly DEVNET-GATE DG-1, 1b, 3b, 4, 3, 8, 1c', () => {
+  assert.deepEqual(GATE_IDS, ['DG-1', 'DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8', 'DG-1c']);
 });

@@ -10,11 +10,13 @@ or the refusal) next to the entry on the day.
 
 **One run covers the gate** (2026-11-29): `stack.mjs all` ends with the `gate`
 stage (`tooling/devnet/gate-lib.mjs`), which runs DG-1, DG-1b, DG-3b, DG-4,
-DG-3 and DG-8 and writes each id's pass / fail / not-run, with its steps, into
-the pass record (`gateResults`, `gate`). The run fails unless all six pass. A
+DG-3, DG-8 and DG-1c and writes each id's pass / fail / not-run, with its
+steps, into the pass record (`gateResults`, `gate`). The run fails unless all
+seven pass. A
 negative step passes only when refused for the expected reason: the contract's
 error code, or for DG-1 the wallet's insufficient-funds refusal for EBT's own
-token type; any other failure fails the step. The lane and escrow scenarios
+token type, or for DG-1c the node's refusal as unbalanced; any other failure
+fails the step. The lane and escrow scenarios
 run first on the in-memory contracts (`tests/contract/devnet-gate-scenario.test.mjs`).
 DG-2 and DG-6 are covered by the existing stages (`settle`, `service`,
 `tariff` / `ebt` / `attacks`). DG-5 and DG-7 stay manual. DG-8 on the devnet
@@ -23,6 +25,7 @@ uses the devnet attestor key, not the attestor service.
 | # | Test | Pass condition | Why devnet |
 |---|---|---|---|
 | DG-1 | **redeem with no EBT supplied by the caller** | Refused: the transaction does not balance (the EBT `receiveUnshielded(amount)` input is not covered); no ledger change, `_totalSupply` and `_totalRedeemed` unchanged. | The harness only shows the call's effects (an unshielded input of `amount`, no outputs; `tests/contract/redeem-burn.test.mjs` RB-1-1); balancing is enforced by the ledger. |
+| DG-1c | **redeem without tokens, past the wallet: the CHAIN refuses it** | The redeem is proven and its fee (DUST) balanced, but its EBT input is never added (`tokenKindsToBalance: ['dust']`); submitted straight to the node's RPC (`PolkadotNodeClient`, no wallet-side checks). Refused by the node's pool as `1010 Invalid Transaction, Custom error: 138` (midnight-node `MalformedError::BalanceCheckOverspend => 138` at 86774edf / toolkit-2.1.101: ledger-v9's well-formedness check, "invalid balance -N for token Unshielded(...) in segment 0; balance must be positive", shown offline in `tooling/tests/devnet-gate.test.mjs` DGL-11; the older `Unbalanced => 126` counts too); no ledger change. | DG-1 only shows our wallet refusing; this shows the node / ledger refusing a transaction that reached it. |
 | DG-1b | **redeem with exactly `amount` EBT from the caller's wallet** | Succeeds. The caller's EBT balance drops by `amount`; the EBT contract's own unshielded EBT balance rises by `amount` (locked: no circuit sends EBT out) and equals `_totalRedeemed` over all redemptions; `_totalSupply` drops by `amount`. | As DG-1. |
 | DG-2 | **settle with the live registry read** (`TariffRegistry.settleView`, cross-contract) | Lands; the transaction carries both proofs. Proof-server peak for settle stays under the 15 GiB cap (measure with `tooling/proving/measure-proof-peaks.mjs`; was ~10.2 GiB). Recorded TariffPath = the chip's schedule and class, the registry's epoch, the mirrored rate. | Cross-contract proving and block weight are only real on chain. |
 | DG-3 | **settle with a lane mirror one change behind** | Refused `LANE_MIRROR_STALE`; after re-mirroring the change (and a class retune if the lane total moved), the next settle lands. | End-to-end path with real proofs and the registry's live `_laneLastSeq`. |

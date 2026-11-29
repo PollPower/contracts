@@ -8,7 +8,7 @@
 //   council   deploy Multisig v8 (2-of-3 software test keys), one on-chain approve
 //   ...       (TariffRegistry, EBT staged deploy, LD v3, settle, claim, checks:
 //             added as the run proceeds)
-//   gate      DEVNET-GATE DG-1, DG-1b, DG-3b, DG-4, DG-3, DG-8 (last in `all`;
+//   gate      DEVNET-GATE DG-1, DG-1b, DG-3b, DG-4, DG-3, DG-8, DG-1c (last in `all`;
 //             each DG id recorded pass/fail in the pass file; tooling/devnet/gate-lib.mjs)
 //
 // The council keys are devnet-only software stand-ins for the Tangem rings,
@@ -27,8 +27,10 @@ import { planSettle, planSettleArgs, classKeyOf, laneKeyOf } from '../settle/set
 import * as Rx from 'rxjs';
 import {
   ALL_STAGES, createGateRecorder, laneGates, escrowGate, insufficientFundsFor, nextRetuneNonce,
-  ebtTokenTypeHex, amountOfToken, errorText,
+  ebtTokenTypeHex, amountOfToken, errorText, nodeRejectedUnbalanced,
 } from './gate-lib.mjs';
+import { createLedger9WalletProvider, createLedger9MidnightProvider } from '@midnight-ntwrk/midnight-js-types';
+import { PolkadotNodeClient, makeConfig as nodeClientConfig } from '@midnightntwrk/wallet-sdk-node-client';
 import { createSettleWatcherService } from '../watcher/settle-watcher-service.mjs';
 import { registerLaneActionHash, registerLaneArgs, findLane, assertPollPowerRemit } from '../tariff/lane.mjs';
 import { deployCouncil, deployTariffRegistry, deployEbt, deployLd, suiteManifest } from '../deploy/deploy-suite.mjs';
@@ -402,6 +404,56 @@ const LANE2 = {
 const WIDE = { ...SPLIT, producerShareBps: SPLIT.producerShareBps - LANE2.bpsShare, statutoryTotalBps: SPLIT.statutoryTotalBps + LANE2.bpsShare };
 const GATE_SETTLE = 10_000n;
 const DG1B_AMOUNT = 1_000n;
+const DG1C_AMOUNT = 500n;
+
+/**
+ * DG-1c: EBT joined so that a call is proven normally, its fee (DUST) is
+ * balanced, its unshielded side is NOT (the redeem's EBT input is never
+ * added), and it is submitted straight to the node's RPC (PolkadotNodeClient,
+ * no wallet-side submission or validation). `seen` keeps what happened.
+ */
+async function joinEbtUnbalancedDirect(/** @type {any} */ dn) {
+  const { ctx, net } = dn;
+  const st = /** @type {any} */ (await walletState(dn));
+  const coin = st.shielded.coinPublicKey.toHexString();
+  const enc = st.shielded.encryptionPublicKey.toHexString();
+  const seen = { balanced: /** @type {any} */ (null), localCheck: '', submitted: false, submitError: /** @type {any} */ (null), accepted: false };
+  const walletProvider = createLedger9WalletProvider({
+    getCoinPublicKey: () => coin,
+    getEncryptionPublicKey: () => enc,
+    async balanceTx(/** @type {any} */ tx, /** @type {any} */ ttl) {
+      const handle = ctx.wallet.adoptTransaction(tx.serialize(), 'Unbound');
+      const recipe = await ctx.wallet.balanceUnboundTransaction(handle, {
+        ttl: ttl ?? new Date(Date.now() + net.ttlSeconds * 1000), tokenKindsToBalance: ['dust'],   // the fee only
+      });
+      const signed = await ctx.wallet.signRecipe(recipe, ctx.unshieldedKeystore.signDataAsync);
+      seen.balanced = await ctx.wallet.finalizeRecipe(signed);
+      // Diagnostic only (recorded, not the verdict): the ledger's own well-formedness check, run locally.
+      try {
+        await ctx.wallet.validateTransaction(seen.balanced, { enforceBalancing: true, verifySignatures: false, enforceLimits: false });
+        seen.localCheck = 'local ledger check: passed (unexpected)';
+      } catch (e) { seen.localCheck = `local ledger check: ${errorText(e).replace(/\s+/g, ' ').slice(0, 160)}`; }
+      return seen.balanced;
+    },
+  });
+  const midnightProvider = createLedger9MidnightProvider(async (/** @type {any} */ tx) => {
+    const client = await PolkadotNodeClient.init(nodeClientConfig({ nodeURL: new URL(net.nodeWS) }));
+    try {
+      seen.submitted = true;
+      await client.sendMidnightTransactionAndWait(tx.serialize(), 'InBlock');
+      seen.accepted = true;
+    } catch (e) {
+      seen.submitError = e;
+      throw e;
+    } finally {
+      await client.close().catch(() => {});
+    }
+    throw new Error('DG-1c: the node put an unbalanced redeem in a block');
+  });
+  const base = /** @type {any} */ (dn.providersFor('ebt-v8'));
+  const shim = { ...dn, providersFor: (/** @type {string} */ n) => (n === 'ebt-v8' ? { ...base, walletProvider, midnightProvider } : dn.providersFor(n)) };
+  return { ebt: await join(shim, 'ebt-v8', S.ebt), seen };
+}
 
 /** Polls `check` (reads go through the indexer) until true; the indexer can trail a finalized tx by a few seconds. */
 async function waitFor(/** @type {string} */ what, /** @type {() => Promise<boolean>} */ check, timeoutMs = 240_000) {
@@ -985,7 +1037,7 @@ const STAGES = {
   },
 
   // DEVNET-GATE (Garrett, 2026-11-29), last in `all`: DG-1, DG-3b, DG-4, DG-3,
-  // DG-1b, DG-8 on the live stack, real proofs. Every DG id goes into the pass
+  // DG-1b, DG-8, DG-1c on the live stack, real proofs. Every DG id goes into the pass
   // file (gateResults / gate); the stage fails unless all of them pass.
   async gate(dn) {
     if (S.gateStarted) throw new Error('the gate changes the registry and lanes: it runs once, on a fresh stack (move build/devnet/state.json aside)');
@@ -1177,6 +1229,30 @@ const STAGES = {
       const R = BigInt((await eL())._totalRedeemed);
       GATE.step('DG-1b', "after DG-8 too: EBT's own EBT balance equals _totalRedeemed (no circuit sends EBT out)", c === R, `contract ${c}, _totalRedeemed ${R}`);
     }
+
+    // DG-1c (last: the rejected transaction's DUST stays booked until its TTL):
+    // the CHAIN, not our wallet, refuses a redeem without tokens. The redeem is
+    // proven, its fee paid, its EBT input never added, and it goes straight to
+    // the node. Passes only on the node's refusal as unbalanced (pool 1010,
+    // Custom 138 = ledger BalanceCheckOverspend) and no ledger change. The wallet holds
+    // EBT at this point, so only the transaction itself lacks the tokens.
+    await GATE.run('DG-1c', async () => {
+      const L0 = await eL();
+      const w0 = await walletEbt(dn);
+      const { ebt: u, seen } = await joinEbtUnbalancedDirect(dn);
+      let thrown;
+      try { await u.callTx.redeem(...(await redeemArgs(DG1C_AMOUNT, 1n, { float: 0n, outstanding: 0n, epoch: 0n }, me))); } catch (e) { thrown = e; }
+      GATE.step('DG-1c', 'built a proven redeem with its fee (DUST) balanced and no EBT input, and submitted it to the node directly',
+        seen.balanced !== null && seen.submitted, `${seen.balanced ? 'balanced (fee only)' : 'not balanced'}; ${seen.submitted ? 'submitted' : 'not submitted'}; ${seen.localCheck}; wallet held ${w0} EBT${thrown && !seen.submitted ? `; ${errorText(thrown).replace(/\s+/g, ' ').slice(0, 200)}` : ''}`);
+      const r = seen.submitError ? nodeRejectedUnbalanced(seen.submitError)
+        : { ok: false, why: seen.accepted ? 'ACCEPTED: the node put the unbalanced redeem in a block' : 'no node response to judge' };
+      GATE.step('DG-1c', 'the node rejects it as unbalanced (1010 Invalid Transaction, Custom error: 138 BalanceCheckOverspend)', r.ok, r.why);
+      await new Promise((res) => setTimeout(res, 15_000));
+      const L1 = await eL();
+      const same = L1._totalSupply === L0._totalSupply && L1._totalRedeemed === L0._totalRedeemed && L1._redemptionCount === L0._redemptionCount;
+      GATE.step('DG-1c', 'no ledger change (_totalSupply, _totalRedeemed, redemption count)', same,
+        `supply ${L0._totalSupply} -> ${L1._totalSupply}, redemptions ${L0._redemptionCount} -> ${L1._redemptionCount}`);
+    });
 
     S.gate = GATE.summary();
     save();

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GATE_IDS, ALL_STAGES, errorText, matchesRefusal, expectRefusal, insufficientFundsFor,
-  createGateRecorder, laneGates, escrowGate, amountOfToken,
+  createGateRecorder, laneGates, escrowGate, amountOfToken, nodeRejectedUnbalanced,
 } from '../devnet/gate-lib.mjs';
 
 class TaggedInsufficient extends Error {
@@ -14,7 +14,7 @@ class TaggedInsufficient extends Error {
 }
 
 test('DGL-1: the gate ids, and `all` ends with the gate stage', () => {
-  assert.deepEqual(GATE_IDS, ['DG-1', 'DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8']);
+  assert.deepEqual(GATE_IDS, ['DG-1', 'DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8', 'DG-1c']);
   assert.equal(ALL_STAGES.at(-1), 'gate');
   assert.equal(ALL_STAGES.filter((s) => s === 'gate').length, 1);
   for (const s of ['council', 'tariff', 'ebt', 'settle', 'ld', 'claim', 'service', 'relay', 'watcher', 'attacks', 'rotation']) {
@@ -87,6 +87,33 @@ test('DGL-5c: amountOfToken reads a contract balance (Map, TokenType keys) and a
   assert.equal(amountOfToken(new Map([[{ tag: 'shielded', raw: ebt }, 3n]]), ebt), 0n, 'a shielded token of the same raw type is not unshielded EBT');
 });
 
+/** A polkadot.js RpcError as the node's author RPC returns a pool refusal. */
+const rpcError = (/** @type {number} */ code, /** @type {string} */ msg, /** @type {string} */ data) => Object.assign(new Error(`${code}: ${msg}: ${data}`), { code, data });
+/** As PolkadotNodeClient rejects: SubmissionError (cause: the RPC error) inside Effect's FiberFailure. */
+const viaNodeClient = (/** @type {any} */ cause) => {
+  const sub = Object.assign(new Error('Transaction submission failed'), { _tag: 'SubmissionError', cause });
+  const f = new Error('Transaction submission failed');
+  /** @type {any} */ (f)[Symbol.for('effect/Runtime/FiberFailure/Cause')] = { _tag: 'Fail', error: sub };
+  return f;
+};
+
+test('DGL-5d: nodeRejectedUnbalanced needs the pool refusal 1010 with the ledger balance-check code (Custom 138; legacy 126)', () => {
+  const r = nodeRejectedUnbalanced(viaNodeClient(rpcError(1010, 'Invalid Transaction', 'Custom error: 138')));
+  assert.equal(r.ok, true);
+  assert.match(r.why, /BalanceCheckOverspend/);
+  assert.equal(nodeRejectedUnbalanced(rpcError(1010, 'Invalid Transaction', 'Custom error: 138')).ok, true);
+  assert.equal(nodeRejectedUnbalanced(viaNodeClient(rpcError(1010, 'Invalid Transaction', 'Custom error: 126'))).ok, true, 'legacy Unbalanced');
+  for (const [why, e] of /** @type {[string, any][]} */ ([
+    ['another ledger error (125 UnclaimedNullifier)', viaNodeClient(rpcError(1010, 'Invalid Transaction', 'Custom error: 125'))],
+    ['another ledger error (137 TooManyZswapEntries)', viaNodeClient(rpcError(1010, 'Invalid Transaction', 'Custom error: 137'))],
+    ['a longer code', viaNodeClient(rpcError(1010, 'Invalid Transaction', 'Custom error: 1380'))],
+    ['not a pool refusal', viaNodeClient(rpcError(1012, 'Transaction is temporarily banned', 'Custom error: 126'))],
+    ['invalid later, no code', Object.assign(new Error('Transaction is invalid'), { _tag: 'TransactionInvalidError' })],
+    ['no connection', Object.assign(new Error('Could not connect'), { _tag: 'ConnectionError' })],
+    ['the wallet, not the node', Object.assign(new Error('Insufficient funds'), { _tag: 'Wallet.InsufficientFunds' })],
+  ])) assert.equal(nodeRejectedUnbalanced(e).ok, false, why);
+});
+
 test('DGL-6: the recorder: a DG passes only when it has steps and all pass; unreached ids are not-run', async () => {
   const g = createGateRecorder({ log: () => {} });
   g.step('DG-1', 'refused', true, 'ok');
@@ -101,7 +128,7 @@ test('DGL-6: the recorder: a DG passes only when it has steps and all pass; unre
   assert.equal(s['DG-8'].result, 'not-run');
   assert.deepEqual(Object.keys(s), GATE_IDS);
   assert.equal(g.ok(), false);
-  assert.deepEqual(g.failedIds(), ['DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8']);
+  assert.deepEqual(g.failedIds(), ['DG-1b', 'DG-3b', 'DG-4', 'DG-3', 'DG-8', 'DG-1c']);
   assert.throws(() => g.step('DG-9', 'x', true, ''), /unknown gate id/);
 });
 
@@ -112,6 +139,23 @@ test('DGL-7: after an unexpected error the scenario stops: later DGs are not-run
   await g.run('DG-4', async () => { ran.push('4'); });
   assert.deepEqual(ran, ['3b']);
   assert.equal(g.summary()['DG-4'].result, 'not-run');
+});
+
+test('DGL-11: the ledger (ledger-v9, the code the node runs) refuses an unshielded-unbalanced transaction as BalanceCheckOverspend, and only for the balance', async () => {
+  const L = await import('@midnightntwrk/ledger-v9');
+  const token = 'ef'.repeat(32);
+  // An unshielded output of 500 with no input: the shape of a redeem whose EBT input was never added.
+  const intent = L.Intent.new(new Date(Date.now() + 600_000));
+  intent.guaranteedUnshieldedOffer = L.UnshieldedOffer.new([], [{ value: 500n, owner: 'ab'.repeat(32), type: token }], []);
+  const tx = L.Transaction.fromParts('undeployed', undefined, undefined, intent).eraseProofs();
+  assert.equal([...tx.imbalances(0).values()][0], -500n);
+  const strict = new L.WellFormedStrictness();
+  strict.verifySignatures = false; strict.enforceLimits = false;
+  strict.enforceBalancing = true;
+  assert.throws(() => tx.wellFormed(L.LedgerState.blank('undeployed'), strict, new Date()),
+    (e) => /invalid balance -500 for token Unshielded\(UnshieldedTokenType\((?:ef){32}\)\) in segment 0; balance must be positive/.test(String(e?.message ?? e)));
+  strict.enforceBalancing = false;
+  tx.wellFormed(L.LedgerState.blank('undeployed'), strict, new Date());   // the same transaction passes once balancing is not enforced
 });
 
 /** Fake lane ops: a settle that never refuses (so every negative step must FAIL). */
