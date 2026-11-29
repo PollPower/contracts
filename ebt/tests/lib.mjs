@@ -915,12 +915,10 @@ export function buildScenario(opts = {}) {
   // tests (T07) override it so lane sum != class total -> LANE_SUM_MISMATCH.
   const classStatutoryTotalBps = opts.classStatutoryTotalBps ?? laneBpsSum;
 
-  // Registry event stream (schedule, retune=class-total, advance, then lanes).
+  // Registry event stream (schedule, advance, lanes, advance, then the class
+  // retune: since the 2026-11-29 review retuneClass requires the statutory
+  // total to equal the schedule's LIVE lanes, so the lanes go live first).
   const { scheduleId, refRate } = doRegisterSchedule(fx, { effectiveEpoch: 1n, currentTime: 1_000_000n });
-  doRetuneClass(fx, {
-    scheduleId, classPath, split: statutorySplit(classStatutoryTotalBps),
-    rate: refRate, nonceIn: 1n, currentTime: 1_000_100n,
-  });
   doAdvanceEpoch(fx, 1_500_000n, refRate);   // currentEpoch -> 1
   let t = 1_500_100n;
   for (const l of lanes) {
@@ -935,8 +933,19 @@ export function buildScenario(opts = {}) {
   // advanced to the scenario's settle epoch (default 2: the lanes are live).
   const settleEpoch = opts.epoch ?? 2n;
   while (fx.registry._currentEpoch < settleEpoch) { doAdvanceEpoch(fx, t, refRate); t += 100n; }
+  const liveBps = Number(fx.registry.foldedLaneTotals(scheduleId).liveBps);
+  doRetuneClass(fx, {
+    scheduleId, classPath, split: statutorySplit(liveBps),
+    rate: refRate, nonceIn: 1n, currentTime: t,
+  });
 
   warmMirror(ebt, fx);
+  // A class total other than the live lanes cannot come from a retune any more;
+  // negative tests (T07) inject a stale class mirror into EBT directly, as if
+  // the class had not been re-mirrored after a lane change.
+  if (classStatutoryTotalBps !== liveBps) {
+    ebt._classStatutoryTotalBpsMirror.set(toHex(classKey(scheduleId, classPath)), Number(classStatutoryTotalBps));
+  }
 
   if (opts.attest !== false) {
     ebt.attest({ producerKey, meterKeyHash, currentTime: 900_000n });

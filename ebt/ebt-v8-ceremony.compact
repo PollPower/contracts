@@ -211,6 +211,9 @@ struct ChipRecord {
   // at registration (settle takes no schedule / class input).
   scheduleId:   Bytes<32>,
   classPath:    Bytes<32>,
+  // Review 2026-11-29: the council proposal time of the last change applied
+  // (register / revoke); an older approved change is refused.
+  setAt:        Uint<64>,
 }
 
 struct TariffPath {
@@ -384,6 +387,9 @@ export ledger _escrowRedeemedByAttestation: Map<Bytes<32>, Uint<128>>;
 // Same layout as ebt-v8 (deferred redeem is vk-inserted from the full build).
 export ledger _latestEscrowEpoch: Uint<64>;
 export ledger _kesRedemptionRate: Uint<64>;
+// Review 2026-11-29: the council proposal time of the rate last applied; an
+// older approved rate is refused (COUNCIL_ACTION_OUT_OF_ORDER).
+export ledger _kesRateSetAt: Uint<64>;
 
 // settle audit log carrying per-coin TariffPath (design §2.3 / §5.2 step 15).
 export ledger _settleLog: Map<Uint<64>, SettleEntry>;

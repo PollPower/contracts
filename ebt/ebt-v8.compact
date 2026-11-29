@@ -214,6 +214,9 @@ struct ChipRecord {
   // at registration (settle takes no schedule / class input).
   scheduleId:   Bytes<32>,
   classPath:    Bytes<32>,
+  // Review 2026-11-29: the council proposal time of the last change applied
+  // (register / revoke); an older approved change is refused.
+  setAt:        Uint<64>,
 }
 
 struct TariffPath {
@@ -390,6 +393,9 @@ export ledger _latestEscrowEpoch: Uint<64>;
 // Ultrareview #2: KES paid per EBT on a KES redemption, set by the council
 // (setKesRedemptionRate). 0 = not set: KES redemptions are refused.
 export ledger _kesRedemptionRate: Uint<64>;
+// Review 2026-11-29: the council proposal time of the rate last applied; an
+// older approved rate is refused (COUNCIL_ACTION_OUT_OF_ORDER).
+export ledger _kesRateSetAt: Uint<64>;
 
 // settle audit log carrying per-coin TariffPath (design §2.3 / §5.2 step 15).
 export ledger _settleLog: Map<Uint<64>, SettleEntry>;
@@ -909,8 +915,10 @@ export circuit setKesRedemptionRate(rate: Uint<64>, currentTime: Uint<64>): [] {
   assert(disclose(blockTimeGte(disclose(currentTime))), "setKesRedemptionRate: timestamp cannot be in the future");
   const r = disclose(rate);
   assert(r >= CAL_2_FIAT_FLOOR() && r <= CAL_2_FIAT_CEIL(), "KES_RATE_OUT_OF_BAND");
+  assert(disclose(currentTime) > _kesRateSetAt, "COUNCIL_ACTION_OUT_OF_ORDER");
   requireCouncil(councilKesRateHash(kernel.self().bytes, r, disclose(currentTime)));
   _kesRedemptionRate = r;
+  _kesRateSetAt = disclose(currentTime);
 }
 
 // =============================================================================
@@ -1517,10 +1525,15 @@ export circuit registerChip(
   requireCouncil(councilChipHash(kernel.self().bytes, 1 as Uint<8>, disclose(chipPubkey), disclose(hwId),
     disclose(meterKeyHash), disclose(producerKey), disclose(producerAddr), disclose(scheduleId),
     disclose(classPath), disclose(currentTime)));
-  _chips.insert(disclose(chipPubkey), ChipRecord {
+  // Review 2026-11-29: never an older approved change after a newer one.
+  const k = disclose(chipPubkey);
+  if (_chips.member(k)) {
+    assert(disclose(currentTime) > _chips.lookup(k).setAt, "COUNCIL_ACTION_OUT_OF_ORDER");
+  }
+  _chips.insert(k, ChipRecord {
     hwId: disclose(hwId), meterKeyHash: disclose(meterKeyHash), producerKey: disclose(producerKey),
     producerAddr: disclose(producerAddr).bytes, active: true,
-    scheduleId: disclose(scheduleId), classPath: disclose(classPath),
+    scheduleId: disclose(scheduleId), classPath: disclose(classPath), setAt: disclose(currentTime),
   });
 }
 
@@ -1532,9 +1545,10 @@ export circuit revokeChip(chipPubkey: Bytes<32>, currentTime: Uint<64>): [] {
   requireCouncil(councilChipHash(kernel.self().bytes, 2 as Uint<8>, k, z, z, z, UserAddress { bytes: z },
     z, z, disclose(currentTime)));
   const r = _chips.lookup(k);
+  assert(disclose(currentTime) > r.setAt, "COUNCIL_ACTION_OUT_OF_ORDER");   // review 2026-11-29
   _chips.insert(k, ChipRecord {
     hwId: r.hwId, meterKeyHash: r.meterKeyHash, producerKey: r.producerKey, producerAddr: r.producerAddr, active: false,
-    scheduleId: r.scheduleId, classPath: r.classPath,
+    scheduleId: r.scheduleId, classPath: r.classPath, setAt: disclose(currentTime),
   });
 }
 

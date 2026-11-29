@@ -38,18 +38,12 @@ const plan = (w, f, s) => planSettleArgs({
   epoch: w.tr.ledger()._currentEpoch, currentTime: T0,
 });
 
+// The lane registers (council), mirrors into EBT (after a sync: EBT predates
+// it), goes live at the next epoch, and the class is retuned to carry its
+// share (retuneClass requires statutory == live lanes) and re-mirrored.
 async function registerAndMirror(w, lane) {
-  await w.approve(registerLaneActionHash(w.tr.addressBytes, lane, w.tr.ledger()._currentEpoch, T0));
-  await w.tr.call('registerLane', ...laneArgs(lane), charterProof, T0);
-  w.syncTree();
-  const seq = w.entries.length - 1;
-  // EBT here predates the lane: sync its root mirror with the registry (fix #5; anyone can).
-  await w.sync();
-  const rec = findLane(w.tr.ledger(), lane.scheduleId, lane.leviedBy, lane.laneKindByte);
-  await w.ebt.call('mirrorRegisterLane', w.entries[seq], rec, w.tree.proof(seq));
-  // Ultrareview #7: the lane takes effect at epoch 2; settle reads the registry's epoch.
-  await w.advanceEpoch();
-  return rec;
+  await w.addLiveLane(lane, SPLIT_L);
+  return findLane(w.tr.ledger(), lane.scheduleId, lane.leviedBy, lane.laneKindByte);
 }
 
 test('LN-1: council-approved lane registers, mirrors into EBT, and a planned settle pays its slice', { skip }, async () => {
@@ -91,6 +85,12 @@ test('LN-3 (negative): with the lane live, a settle that drops or shorts the lan
 
 test('LN-4 (negative): without the lane mirrored, the class statutory share blocks every settle', { skip }, async () => {
   const w = await settleWorld({ split: SPLIT_L });
+  // Lane registered and live, class retuned to carry it, but the lane never mirrored.
+  await w.registerLane(laneFor(w));
+  await w.advanceEpoch();
+  w.syncTree();
+  await w.sync();
+  await w.retuneAndMirror(SPLIT_L);
   const { f, s } = bundle(w, 10_000n, 3);
   assert.throws(() => plan(w, f, s), /LANE_SUM_MISMATCH/);
 });

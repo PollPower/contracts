@@ -92,7 +92,9 @@ test('RB-2-3 (negative): only a council-approved rate is set, once per approval'
   await assert.rejects(w.ebt.call('setKesRedemptionRate', 5n, NOW), /Council has not approved/);
   await w.setKesRate(5n, NOW);
   assert.equal(w.ebt.ledger()._kesRedemptionRate, 5n);
-  await assert.rejects(w.ebt.call('setKesRedemptionRate', 5n, NOW), /Action already executed/);
+  // Replayed: refused (the same proposal time is no longer newer than the applied one).
+  await assert.rejects(w.ebt.call('setKesRedemptionRate', 5n, NOW), /Action already executed|COUNCIL_ACTION_OUT_OF_ORDER/);
   // A different rate needs its own approval.
-  await assert.rejects(w.ebt.call('setKesRedemptionRate', 6n, NOW), /Council has not approved/);
+  w.ebt.setTime(NOW + 1n);
+  await assert.rejects(w.ebt.call('setKesRedemptionRate', 6n, NOW + 1n), /Council has not approved/);
 });

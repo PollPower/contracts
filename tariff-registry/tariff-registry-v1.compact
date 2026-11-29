@@ -1446,6 +1446,9 @@ export circuit retuneClass(
              + (dSplit.operatorMarginBps as Field)
              + (dSplit.statutoryTotalBps as Field);
   assert(sumF == 10000 as Field, "RETUNE_SUM_NOT_10000");
+  // Review 2026-11-29 (#5 follow-up): the class's statutory share is exactly
+  // the schedule's live lanes (pending lanes count once their epoch is live).
+  assert(dSplit.statutoryTotalBps as Uint<32> == foldedLaneTotals(dSid).liveBps, "RETUNE_STATUTORY_MISMATCH");
 
   // T3.5 sanity band: newRateFiatPerKwh must be within ±SANITY_BAND_PCT of
   // the SCHEDULE's declared refRateFiatPerKwh (rec.refRateFiatPerKwh).

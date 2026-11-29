@@ -183,6 +183,20 @@ different KES amounts. The redemption path (§6) must key off the
 `RedemptionEntry` for the payoutRef, not off the color, to preserve
 per-coin semantics. Called out again in §6 and §11.
 
+### 2.3a Off-chain lane accrual (`_offchainRemitAccrued`, ultrareview #8)
+
+`_offchainRemitAccrued: Map<laneKey, Uint<128>>` is **cumulative**: each settle
+adds the slice of every enumerated lane with `remittanceMode != 1` (EBT base
+units, apportioned exactly as the settle's own slices), and nothing on chain
+ever lowers or resets it. Those slices are not minted and not counted in
+`_totalSupply`; PollPower owes them to the authority in KES, off chain. It is
+the source that off-chain remittance reconciliation reads: outstanding for a
+lane = `_offchainRemitAccrued[laneKey]` − the sum of the lane's recorded
+remittances (the hash-chained log in `tooling/tariff/lane-remittance.mjs`).
+Remittances are never written back on chain. Open: the reconciliation tool
+still recomputes the accrual from settle events (`laneAccrual`); it should
+read this map and refuse if the two disagree.
+
 ### 2.4 Modified from v7.4.2
 
 - **HAT payload width.** v7.4.2 signs a 4-field payload

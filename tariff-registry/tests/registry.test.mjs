@@ -576,7 +576,7 @@ test('T7 property: 1000 random valid retunes, sum-to-10000 always holds', () => 
     // Producer gets bulk; distribute a bit of noise to the other three.
     const dao = randomInt(0, 300);
     const margin = randomInt(0, 300);
-    const stat = randomInt(0, 300);
+    const stat = 0;   // review 2026-11-29: statutory == live lanes (none here)
     const producer = remainder - dao - margin - stat;
     if (producer < 0) { i--; continue; }         // very rare with the ranges above
     const bps = {

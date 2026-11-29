@@ -163,7 +163,8 @@ test('C1c-TR-V6: the validator rotates only with council approval; the old key s
 // ----------------------------------------------------------- retuneClass ---
 
 const CLASS = b32(0xc1);
-const SPLIT = { producerShareBps: 5000n, ldShareBps: 500n, opsShareBps: 2500n, daoShareBps: 1000n, operatorMarginBps: 500n, statutoryTotalBps: 500n };
+// Statutory 0: the schedule has no live lanes, and retuneClass requires the live total (review 2026-11-29).
+const SPLIT = { producerShareBps: 5500n, ldShareBps: 500n, opsShareBps: 2500n, daoShareBps: 1000n, operatorMarginBps: 500n, statutoryTotalBps: 0n };
 const DIV = { quotient: 20n, remainder: 0n }; // 100 * 2000 / 10000
 
 async function registered() {

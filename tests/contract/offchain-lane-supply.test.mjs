@@ -62,6 +62,9 @@ async function world() {
   await registerAndMirror(w, onChain);
   await registerAndMirror(w, offChain);
   await w.advanceEpoch();   // ultrareview #7: both lanes take effect at epoch 2
+  w.syncTree();
+  await w.sync();
+  await w.retuneAndMirror(SPLIT);   // the class carries the live lanes (statutory 500)
   return { w, onChain, offChain };
 }
 // Minted so far by settle: producer slice + on-chain lane slices (from the plan's arguments).

@@ -147,13 +147,17 @@ async function advanceRoot(w) {
 
 test('WI16-E-2a (negative, PoC): an older class entry cannot be re-mirrored over a newer one', { skip }, async () => {
   const w = await world();
-  const SPLIT2 = { ...SPLIT, statutoryTotalBps: 500n, producerShareBps: 5500n };
+  // (A statutory change needs a live lane since the 2026-11-29 review; a
+  // dividend-share change shows the same rollback.)
+  const SPLIT2 = { ...SPLIT, ldShareBps: 1500n, producerShareBps: 5500n };
   await w.retune(SPLIT2, 100n, 2n, T0 + 7200n);
   await advanceRoot(w);
   await w.mirrorClass(w.classSeq + 1, SPLIT2, 100n, T0 + 7200n);
   await assert.rejects(w.mirrorClass(w.classSeq, SPLIT), /MIRROR_STALE_ENTRY/);
-  // The class keeps its 500-bps statutory share: a settle without the lane fails.
-  await assert.rejects(w.settle(10000n), /LANE_SUM_MISMATCH/);
+  // The class keeps the newer split, and settles follow it.
+  await assert.rejects(w.settle(10000n, { ld: 1000n }), /SPLIT_OFF_CLASS/);
+  const { divAmt } = await w.settle(10000n);
+  assert.equal(divAmt, 1500n);
 });
 
 test('WI16-E-2b (negative, PoC): a retired schedule cannot be made live again by replaying its registration', { skip }, async () => {

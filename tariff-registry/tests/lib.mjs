@@ -890,6 +890,8 @@ export class TariffRegistry {
     asUintChecked(BigInt(newSplitBps.opsShareBps) - BigInt(this._OPS_FLOOR_BPS), 16, 'RETUNE_OPS_FLOOR_VIOLATION');
     // I-C sum-to-10000 exact.
     if (sumSplit(newSplitBps) !== 10000n) revert('RETUNE_SUM_NOT_10000');
+    // Review 2026-11-29: statutory share == the schedule's live lanes.
+    if (BigInt(newSplitBps.statutoryTotalBps) !== this.foldedLaneTotals(scheduleId).liveBps) revert('RETUNE_STATUTORY_MISMATCH');
 
     // T3.5 sanity band: newRate must be within ±SANITY_BAND_PCT of
     // rec.refRateFiatPerKwh. bandDelta = ref * (SANITY_BAND_PCT * 100) / 10000

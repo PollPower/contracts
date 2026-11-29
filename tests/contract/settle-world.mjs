@@ -113,13 +113,23 @@ export async function settleWorld(opts = {}) {
   if (opts.advanceEpoch !== false) await advanceEpoch();   // opts.advanceEpoch false: stay at epoch 0
   // retuneClass requires a recent currentTime (ultrareview #3): the registry's
   // block time is pinned to `blockTime` (default: the retune's own time).
+  const nonceAt = new Map();   // epoch -> last retune nonce used through this helper
+  let lastRetuneAt = 0n;
   const retune = async (split, rate, nonce, time, blockTime = time) => {
     tr.setTime(blockTime);
+    nonceAt.set(tr.ledger()._currentEpoch, nonce);
+    if (time > lastRetuneAt) lastRetuneAt = time;
     const auth = P.retuneAuthHash(tr.addressBytes, scheduleId, CLASS, split, rate, tr.ledger()._currentEpoch, nonce, time);
     await tr.call('retuneClass', scheduleId, CLASS, split, rate, operator.pk, signMessage(P.signerMessage(auth), operator.sk), nonce, time,
       { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
   };
-  await retune(opts.split ?? SPLIT, 100n, 1n, T0);
+  // Review 2026-11-29: retuneClass requires statutoryTotalBps == the schedule's
+  // live lanes, and there are none yet: a split with a statutory share starts
+  // as its lane-free version (share given to the producer); addLiveLane then
+  // retunes to the full split.
+  const wanted = opts.split ?? SPLIT;
+  const initialSplit = { ...wanted, producerShareBps: wanted.producerShareBps + wanted.statutoryTotalBps, statutoryTotalBps: 0n };
+  await retune(initialSplit, 100n, 1n, T0);
 
   // --- the action log, mirrored in JS --------------------------------------
   const tree = new ActionLogTree();
@@ -154,7 +164,7 @@ export async function settleWorld(opts = {}) {
   const mirrorClass = (seq, split, rate = 100n, at = T0) =>
     ebt.call('mirrorClassStatutoryTotal', entries[seq], scheduleId, CLASS, split, rate, at, tree.proof(seq));
   await mirrorSchedule(0);
-  await mirrorClass(classSeq, opts.split ?? SPLIT);
+  await mirrorClass(classSeq, initialSplit);
 
   // --- producer --------------------------------------------------------------
   const producerKey = b32(0x63);
@@ -195,7 +205,7 @@ export async function settleWorld(opts = {}) {
   const settle = async (amount, bps = {}, over = {}) => {
     const chipKey = over.chip ?? keys.chip;
     const sessionIndex = over.session ?? session;
-    const s = opts.split ?? SPLIT;
+    const s = ebt.ledger()._classSplitMirror.lookup(runtimePersistentHash([padTag('pp:ebt:v8:classKey'), scheduleId, CLASS]));
     const ld = bps.ld ?? s.ldShareBps;
     const ops = bps.ops ?? s.opsShareBps;
     const dao = bps.dao ?? s.daoShareBps;
@@ -247,7 +257,31 @@ export async function settleWorld(opts = {}) {
     await ebt.call(circuit, entries[seq], rec, tree.proof(seq));
   };
 
+  /** Retune CLASS to `split` with the next nonce of this epoch, sync, and mirror it into EBT. */
+  const retuneAndMirror = async (split, t = lastRetuneAt + 100n) => {
+    const e = tr.ledger()._currentEpoch;
+    await retune(split, 100n, (nonceAt.get(e) ?? 0n) + 1n, t);
+    syncTree();
+    await sync();
+    await mirrorClass(entries.length - 1, split, 100n, t);
+  };
+  /**
+   * A lane that becomes live: register it for the next epoch, mirror it,
+   * advance the registry, then retune + mirror the class to `split` (whose
+   * statutoryTotalBps must equal the live lanes). Returns the lane's entry seq.
+   */
+  const addLiveLane = async (l, split = wanted) => {
+    const seq = await registerLane({ ...l, effectiveEpoch: tr.ledger()._currentEpoch + 1n });
+    await mirrorLane(seq, l);
+    await advanceEpoch();
+    syncTree();
+    await sync();
+    await retuneAndMirror(split);
+    return seq;
+  };
+
   return {
+    retuneAndMirror, addLiveLane, initialSplit,
     world, ms, council, councilKeys, approve, tr, trMod, validator, operator, ebt, ebtMod, keys, ownerCall,
     scheduleId, record, tree, entries, syncTree, sync, retune, mirrorSchedule, mirrorClass, settle,
     registerChip, revokeChip, setKesRate, advanceEpoch, registerLane, retireLane, mirrorLane, classSeq,

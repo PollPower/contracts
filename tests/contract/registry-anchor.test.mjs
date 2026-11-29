@@ -182,21 +182,25 @@ test('RA-7: a registry change after EBT is deployed (lane, retune): sync, re-mir
   w.syncTree();
   const seq = w.entries.length - 1;
   const rec = findLane(w.tr.ledger(), lane.scheduleId, lane.leviedBy, lane.laneKindByte);
-  // Before the sync: the new entry is not provable, and the statutory share blocks settles.
+  // Before the sync: the new entry is not provable.
   await assert.rejects(w.ebt.call('mirrorRegisterLane', w.entries[seq], rec, w.tree.proof(seq)), /EVENT_PROOF_INVALID/);
   const b1 = bundle(w, 10_000n, 1);
-  assert.throws(() => plan(w, b1.f, b1.s), /LANE_SUM_MISMATCH/);
-  // Anyone syncs; the lane mirrors; the planned settle pays it.
+  // Anyone syncs; the lane mirrors; at epoch 2 it is live, and until the class
+  // is retuned to carry it the plan refuses (live lanes 300 != class 0).
   await w.sync();
   await w.ebt.call('mirrorRegisterLane', w.entries[seq], rec, w.tree.proof(seq));
   await w.advanceEpoch();   // ultrareview #7: the lane takes effect at epoch 2
+  assert.throws(() => plan(w, b1.f, b1.s), /LANE_SUM_MISMATCH/);
+  w.syncTree();
+  await w.sync();
+  await w.retuneAndMirror(SPLIT_L, T0 + 3600n);   // retune refuses any other statutory total now
   const args = plan(w, b1.f, b1.s);
   assert.deepEqual(args[15], [300n, 0n, 0n, 0n]);
   await w.ebt.call('settle', ...args);
   // A retune after deploy: Living Dividend 1000 -> 1100, producer 5700 -> 5600.
   const NEW = { ...SPLIT_L, producerShareBps: 5600n, ldShareBps: 1100n };
   const tRetune = T0 + 7200n;
-  await w.retune(NEW, 100n, 1n, tRetune);   // first retune of epoch 2 (nonces are per epoch)
+  await w.retune(NEW, 100n, 2n, tRetune);   // second retune of epoch 2 (nonces are per epoch)
   w.syncTree();
   const cseq = w.entries.length - 1;
   await assert.rejects(w.mirrorClass(cseq, NEW, 100n, tRetune), /EVENT_PROOF_INVALID/);

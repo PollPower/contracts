@@ -116,7 +116,12 @@ EBT v8:
   a configuration error (a chip bound to a class or schedule EBT does not have).
 - New ledger fields: `_rootSyncCount`, `_rootBySync`, `_syncOfRoot`,
   `_escrowRedeemedByAttestation`, `_latestEscrowEpoch`, `_kesRedemptionRate`,
-  `_offchainRemitAccrued`, `_classRateMirror`.
+  `_offchainRemitAccrued`, `_classRateMirror`, `_kesRateSetAt`.
+- **Council actions run in proposal order** (review 2026-11-29):
+  `setKesRedemptionRate`, `registerChip` and `revokeChip` refuse a
+  `currentTime` at or before the last applied one for that setting
+  (`COUNCIL_ACTION_OUT_OF_ORDER`; `_kesRateSetAt`, `ChipRecord.setAt`). An
+  approved-but-unexecuted older action is dead once a newer one runs.
 
 EBT v8 and TariffRegistry v1:
 
@@ -133,6 +138,9 @@ TariffRegistry v1:
 
 - **registerSchedule** refuses an existing `scheduleId`
   (`SCHEDULE_ALREADY_REGISTERED`).
+- **retuneClass** requires `statutoryTotalBps` == the schedule's live lane
+  total (`RETUNE_STATUTORY_MISMATCH`). After lanes go live or retire, retune
+  and re-mirror every class of the schedule (operator runbook).
 - **settleView(scheduleId, k0..k3)** (new, witness-free): the current epoch,
   the schedule's liveness at it, the schedule's live lane total and each
   lane's last change. In the ceremony deploy.

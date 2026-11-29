@@ -47,11 +47,7 @@ const lastSettle = (w) => w.ebt.ledger()._settleLog.lookup(w.ebt.ledger().settle
 async function laneWorld() {
   const w = await settleWorld({ split: SPLIT_L });
   const lane = laneFor(w);
-  const seq = await w.registerLane(lane);
-  await w.mirrorLane(seq, lane);
-  await w.advanceEpoch();            // 1 -> 2: the lane is live
-  w.syncTree();
-  await w.sync();
+  await w.addLiveLane(lane, SPLIT_L);   // registered, mirrored, live at epoch 2, class retuned to 300
   return { w, lane };
 }
 
@@ -139,9 +135,11 @@ test('SD-4-3: unrelated registry activity does not make a lane stale (no registr
   for (let k = 1; k <= 70; k++) {
     const t = T0 + 100n * BigInt(k);
     w.tr.setTime(t);
-    const auth = P.retuneAuthHash(w.tr.addressBytes, w.scheduleId, OTHER, SPLIT, 100n, w.tr.ledger()._currentEpoch, BigInt(k), t);
-    await w.tr.call('retuneClass', w.scheduleId, OTHER, SPLIT, 100n, w.operator.pk,
-      (await import('./machine-signer.mjs')).signMessage(P.signerMessage(auth), w.operator.sk), BigInt(k), t,
+    // (nonce k + 1: the class retune in laneWorld used nonce 1 of this epoch; the
+    // other class carries the live 300-bps lane too, as retuneClass requires.)
+    const auth = P.retuneAuthHash(w.tr.addressBytes, w.scheduleId, OTHER, SPLIT_L, 100n, w.tr.ledger()._currentEpoch, BigInt(k + 1), t);
+    await w.tr.call('retuneClass', w.scheduleId, OTHER, SPLIT_L, 100n, w.operator.pk,
+      (await import('./machine-signer.mjs')).signMessage(P.signerMessage(auth), w.operator.sk), BigInt(k + 1), t,
       { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
   }
   w.syncTree();
