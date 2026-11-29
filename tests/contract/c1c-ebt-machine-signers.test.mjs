@@ -71,6 +71,8 @@ async function setup() {
       OWNER.pk, HAT.pk, { bytes: c.addressBytes },
       { bytes: b32(0x21) }, { bytes: b32(0x23) }, ESCROW.pk, { bytes: b32(0xa4) },
     ], {}, { world });
+    // Ultrareview #3: redeem / manualReissue times must be recent: block time = NOW.
+    e.setTime(NOW);
     return Object.assign(e, { mod, council: c, approveCouncil: (h, slots) => approve(h, slots, c) });
   };
   return { mod, e: await deployEbt(), deployEbt, deployCouncil, approve, council };
@@ -192,11 +194,17 @@ const reissueMsg = (mod, target, seq, r = RE) =>
 // owner signs the arguments before authoritySig.
 const councilHashFor = (c, args) => c.mod.pureCircuits.councilReissueHash(c.addressBytes, ...args);
 // Approves the reissue in the council first (unless opts.council === false), then calls it.
+// Ultrareview #3: executedAt (recent; drives the cooldown) follows currentTime; the
+// council approves the args without it. Block time is moved to `time` first.
 const reissueCall = async (c, coSig, time = NOW, r = RE, opts = {}) => {
-  const args = [r.producerKey, r.producerAddr, r.amount, 1n, b32(0x43), TP, time];
-  if (opts.council !== false) await (opts.approve ?? c.approveCouncil)(councilHashFor(c, args), opts.slots);
+  const approved = [r.producerKey, r.producerAddr, r.amount, 1n, b32(0x43), TP, time];
+  if (opts.council !== false) await (opts.approve ?? c.approveCouncil)(councilHashFor(c, approved), opts.slots);
+  c.setTime(time);
+  const args = [...approved, time];
   return c.call('manualReissue', ...args, coSig, signOwnerAction(c.mod, c, 'manualReissue', args, { sk: OWNER.sk }));
 };
+// Cooldown + TIME_SKEW (ultrareview #3): the earliest next reissue after one at NOW.
+const NEXT_REISSUE = NOW + 3600n + 300n;
 const NO_COSIG = /Reissue requires authority co-signature/;
 
 test('C1c-EBT-M1 (negative, PoC): a lying witness and a garbage co-signature cannot reissue', { skip }, async () => {
@@ -232,8 +240,8 @@ test('C1c-EBT-M5: owner + meter-authority co-signature reissues once; the co-sig
   assert.equal(e.ledger().reissuanceCount, 1n);
   assert.equal(e.ledger()._totalSupply, RE.amount);
   // Same co-signature after the cooldown: the sequence number moved on.
-  await assert.rejects(reissueCall(e, coSig, NOW + 3600n), NO_COSIG);
-  await reissueCall(e, signMessage(reissueMsg(mod, e, 1n), HAT.sk), NOW + 3600n);
+  await assert.rejects(reissueCall(e, coSig, NEXT_REISSUE), NO_COSIG);
+  await reissueCall(e, signMessage(reissueMsg(mod, e, 1n), HAT.sk), NEXT_REISSUE);
   assert.equal(e.ledger().reissuanceCount, 2n);
 });
 

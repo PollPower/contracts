@@ -27,6 +27,7 @@ import { createHash, sign, verify, generateKeyPairSync, randomBytes } from 'node
 
 export const CHARTER_DEPTH = 12;
 export const RETUNE_MIN_INTERVAL_S = 60n;
+export const TIME_SKEW = 300n;   // ultrareview #3 (tariff-registry-v1 TIME_SKEW())
 // WI-13.1: resolveLanes batch width = the Kenya statutory stack
 // (VAT + REP + EPRA + WARMA = 4). There is NO per-schedule lane cap; this
 // width is a WI-14 settle-circuit capacity constraint, mirrored here so
@@ -839,7 +840,10 @@ export class TariffRegistry {
     nonceIn, currentTime, now,
   }) {
     this.assertInitialized();
-    if (BigInt(now ?? currentTime) < BigInt(currentTime)) revert('retuneClass: timestamp cannot be in the future');
+    // `now` = block time (default: currentTime). Ultrareview #3: recent, not just not-future.
+    const blockNow = BigInt(now ?? currentTime);
+    if (blockNow < BigInt(currentTime)) revert('retuneClass: timestamp cannot be in the future');
+    if (blockNow >= BigInt(currentTime) + TIME_SKEW) revert('STALE_TIMESTAMP');
     const key = toHex(scheduleId);
     if (!this._registeredSchedules.has(key)) revert('SCHEDULE_NOT_FOUND');
     const rec = this._registeredSchedules.get(key);
@@ -856,8 +860,9 @@ export class TariffRegistry {
     const cdKey = this.retuneCooldownKey(operatorId, scheduleId, classPath);
     if (this._retuneLastTime.has(toHex(cdKey))) {
       const lastT = this._retuneLastTime.get(toHex(cdKey));
-      const earliest = BigInt(lastT) + RETUNE_MIN_INTERVAL_S;
-      asUintChecked(BigInt(currentTime) - earliest, 64, 'RETUNE_COOLDOWN_NOT_ELAPSED');
+      // Ultrareview #3: block time vs the latest real time of the last retune.
+      const earliest = BigInt(lastT) + TIME_SKEW + RETUNE_MIN_INTERVAL_S;
+      if (blockNow < earliest) revert('RETUNE_COOLDOWN');
     }
 
     // Operator signature (new field order includes rate). WI-13.2 design

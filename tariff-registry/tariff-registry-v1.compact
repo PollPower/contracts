@@ -116,6 +116,13 @@ pure circuit RETUNE_MIN_INTERVAL_S(): Uint<64> {
   return 60 as Uint<64>;
 }
 
+// Ultrareview #3: how old a caller-supplied currentTime may be (seconds) where
+// it drives a cooldown. Must match EBT's TIME_SKEW().
+// TODO(calibration): Garrett. 300 s is a scaffold (sign -> prove -> include).
+pure circuit TIME_SKEW(): Uint<64> {
+  return 300 as Uint<64>;
+}
+
 // =============================================================================
 // Witnesses
 // =============================================================================
@@ -857,6 +864,11 @@ export circuit registerSchedule(
     disclose(nodeId),
     effectiveEpochBytes,
   ]);
+  // Ultrareview #9: a scheduleId is registered once. Without this a second
+  // approved registration for the same (node, effectiveEpoch) replaced a live
+  // schedule (new operator, inherited classes and lanes) or revived a retired
+  // one (retiredEpoch back to 0).
+  assert(!_registeredSchedules.member(disclose(scheduleId)), "SCHEDULE_ALREADY_REGISTERED");
 
   const record = ScheduleRecord {
     scheduleId:      disclose(scheduleId),
@@ -1316,6 +1328,8 @@ export circuit retuneClass(
   assertInitialized();
   assert(disclose(blockTimeGte(disclose(currentTime))),
          "retuneClass: timestamp cannot be in the future");
+  // Ultrareview #3: and not backdated past the skew (it becomes the cooldown reference).
+  assert(disclose(blockTimeLt(disclose((currentTime + TIME_SKEW()) as Uint<64>))), "STALE_TIMESTAMP");
 
   const dSid = disclose(scheduleId);
   assert(_registeredSchedules.member(dSid), "SCHEDULE_NOT_FOUND");
@@ -1343,11 +1357,13 @@ export circuit retuneClass(
   // Cooldown: minimum interval since last retune of THIS class by THIS operator
   // on THIS schedule.
   const cdKey = retuneCooldownKey(operatorId, scheduleId, classPath);
+  // Ultrareview #3: measured in BLOCK time from the latest real time the last
+  // retune can have had (lastT + TIME_SKEW), so a backdated lastT cannot
+  // compress it.
   if (_retuneLastTime.member(disclose(cdKey))) {
     const lastT = _retuneLastTime.lookup(disclose(cdKey));
-    const earliest = (lastT + RETUNE_MIN_INTERVAL_S()) as Uint<64>;
-    // checked-cast: reverts if currentTime < earliest.
-    const _gap = (disclose(currentTime) - earliest) as Uint<64>;
+    const earliest = (lastT + TIME_SKEW() + RETUNE_MIN_INTERVAL_S()) as Uint<64>;
+    assert(blockTimeGte(earliest), "RETUNE_COOLDOWN");
   }
 
   // Operator signature (WI16-C-1c, in-circuit) over retuneAuthHash: binds all

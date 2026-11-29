@@ -95,7 +95,10 @@ export async function settleWorld(opts = {}) {
   await approve(regHash);
   await tr.call('registerSchedule', NODE, b32(0x5c), opId, 100n, 1n, signMessage(P.signerMessage(regHash), validator.sk), T0);
   const scheduleId = tr.ledger()._activeScheduleByNode.lookup(NODE);
-  const retune = async (split, rate, nonce, time) => {
+  // retuneClass requires a recent currentTime (ultrareview #3): the registry's
+  // block time is pinned to `blockTime` (default: the retune's own time).
+  const retune = async (split, rate, nonce, time, blockTime = time) => {
+    tr.setTime(blockTime);
     const auth = P.retuneAuthHash(tr.addressBytes, scheduleId, CLASS, split, rate, tr.ledger()._currentEpoch, nonce, time);
     await tr.call('retuneClass', scheduleId, CLASS, split, rate, operator.pk, signMessage(P.signerMessage(auth), operator.sk), nonce, time,
       { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
@@ -193,7 +196,7 @@ export async function settleWorld(opts = {}) {
   };
 
   return {
-    world, ms, council, councilKeys, approve, tr, trMod, ebt, ebtMod, keys, ownerCall,
+    world, ms, council, councilKeys, approve, tr, trMod, validator, operator, ebt, ebtMod, keys, ownerCall,
     scheduleId, record, tree, entries, syncTree, sync, retune, mirrorSchedule, mirrorClass, settle,
     registerChip, revokeChip,
   };

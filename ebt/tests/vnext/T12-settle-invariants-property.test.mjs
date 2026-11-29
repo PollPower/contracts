@@ -37,7 +37,12 @@ test('T12 property: valid settles satisfy I-14-C / I-14-K / I-14-H', () => {
       + BigInt(args.divAmt) + BigInt(args.daoAmt)
       + args.laneAmts.reduce((a, x) => a + BigInt(x), 0n);
     assert.equal(sliced, amount, `run ${run} I-14-C`);
-    assert.equal(sc.ebt._totalSupply, amount);
+    // Ultrareview #8: fiat-door (mode != 1) lane slices are owed off-chain, not
+    // minted, so they are outside supply and accrued per lane instead.
+    const offchain = args.laneAmts.reduce((a, x, i) => a + (i < nLanes && lanes[i].remittanceMode !== 1 ? BigInt(x) : 0n), 0n);
+    assert.equal(sc.ebt._totalSupply, amount - offchain, `run ${run} supply excludes off-chain lanes`);
+    const accrued = [...sc.ebt._offchainRemitAccrued.values()].reduce((a, x) => a + x, 0n);
+    assert.equal(accrued, offchain, `run ${run} off-chain lanes accrued`);
 
     // I-14-K: enumerated statutory lanes == class total.
     assert.equal(BigInt(laneSum), BigInt(sc.classStatutoryTotalBps), `run ${run} I-14-K`);

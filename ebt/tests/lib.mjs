@@ -98,10 +98,14 @@ function assertSliceOnPolicy(amt, amount, bps) {
 }
 
 // verifyEventProof (VNEXT-DESIGN §7.1). Mirror of the .compact circuit.
-function verifyEventProof(entry, proof, rootMirror) {
+// Ultrareview #10: accepted against any root in the recent-sync window
+// (ebt-v8 REGISTRY_ROOT_WINDOW); `recentRoots` is a Set of hex roots.
+export const REGISTRY_ROOT_WINDOW = 8;
+export const TIME_SKEW = 300n;   // ultrareview #3 (ebt-v8 TIME_SKEW())
+function verifyEventProof(entry, proof, recentRoots) {
   if (!bufEq(entry.payloadHash, proof.payloadHash)) revert('EVENT_PROOF_INVALID');
   const recon = reconstructActionLogRoot(proof.payloadHash, proof.siblings, proof.pathBits);
-  if (!bufEq(recon, rootMirror)) revert('EVENT_PROOF_INVALID');
+  if (!recentRoots.has(toHex(recon))) revert('EVENT_PROOF_INVALID');
 }
 
 function deepCopyLane(r) {
@@ -163,6 +167,7 @@ export class EBT {
     this._lastReissueTime = 0n;
     this._redemptionCount = 0n;
     this._redemptionLog = new Map();
+    this._usedEscrowAttestations = new Set();   // ultrareview #3
 
     this._pendingOps = 0n;
     this._pendingDiv = 0n;
@@ -180,10 +185,12 @@ export class EBT {
     // Fix #5: the root is read from the registry (syncRegistryRoot); empty until the first sync.
     this._registry = registry;
     this._registryActionLogRootMirror = Buffer.alloc(32);
+    this._recentRoots = [];   // ultrareview #10: hex roots of the last REGISTRY_ROOT_WINDOW syncs
     this._registryActionLogCountMirror = 0n;
     this._registryActionLogHeadSeqMirror = 0n;
 
     this._settleLog = new Map();
+    this._offchainRemitAccrued = new Map();   // ultrareview #8: laneKey hex -> owed base units
 
     // Multisig approval bundle store (mirror of the multisig_signature_valid
     // witness). Tests call approveMultisig(payloadHash) to authorize an
@@ -246,6 +253,10 @@ export class EBT {
     if (count < this._registryActionLogCountMirror) revert('REGISTRY_ROOT_REGRESSED');
     if (count === this._registryActionLogCountMirror && !bufEq(this._registryActionLogRootMirror, Buffer.alloc(32))
         && !bufEq(root, this._registryActionLogRootMirror)) revert('REGISTRY_ROOT_REGRESSED');
+    if (!bufEq(root, this._registryActionLogRootMirror)) {
+      this._recentRoots.push(toHex(root));
+      if (this._recentRoots.length > REGISTRY_ROOT_WINDOW) this._recentRoots.shift();
+    }
     this._registryActionLogRootMirror = root;
     this._registryActionLogCountMirror = count;
     this._registryActionLogHeadSeqMirror = count === 0n ? 0n : count - 1n;
@@ -291,7 +302,7 @@ export class EBT {
   // ---------------------------- mirror-write circuits ----------------------
   mirrorRegisterLane({ entry, laneRecord, proof }) {
     if (Number(entry.kind) !== 1) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = laneActionPayloadHash(1, laneRecord);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const k = laneKey(laneRecord.scheduleId, laneRecord.leviedBy, laneRecord.laneKindByte);
@@ -301,7 +312,7 @@ export class EBT {
   }
   mirrorRetireLane({ entry, laneRecord, proof }) {
     if (Number(entry.kind) !== 7) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = laneActionPayloadHash(7, laneRecord);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const k = laneKey(laneRecord.scheduleId, laneRecord.leviedBy, laneRecord.laneKindByte);
@@ -312,7 +323,7 @@ export class EBT {
   mirrorScheduleLifecycle({ entry, scheduleRecord, proof }) {
     const k = Number(entry.kind);
     if (k !== 0 && k !== 3) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = scheduleActionPayloadHash(k, scheduleRecord);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const isLive = BigInt(scheduleRecord.retiredEpoch) === 0n;
@@ -320,7 +331,7 @@ export class EBT {
   }
   mirrorClassStatutoryTotal({ entry, scheduleId, classPath, split, rateFiatPerKwh, lastUpdatedAt, proof }) {
     if (Number(entry.kind) !== 2) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = retuneActionPayloadHash(scheduleId, classPath, split, rateFiatPerKwh, lastUpdatedAt);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const cKey = classKey(scheduleId, classPath);
@@ -461,12 +472,21 @@ export class EBT {
         this._mint(BigInt(laneAmts[i]), ms[i].record.remitAddress);
       }
     }
+    // Ultrareview #8: off-chain-remit lane slices are accrued, not minted, and not in supply.
+    let offchainSum = 0n;
+    for (let i = 0; i < 4; i++) {
+      if (pop[i] && Number(ms[i].record.remittanceMode) !== 1) {
+        const k = toHex(keys[i]);
+        this._offchainRemitAccrued.set(k, (this._offchainRemitAccrued.get(k) ?? 0n) + BigInt(laneAmts[i]));
+        offchainSum += BigInt(laneAmts[i]);
+      }
+    }
     this._pendingOps += BigInt(opsAmt);
     this._pendingDiv += BigInt(divAmt);
     this._pendingDao += BigInt(daoAmt);
 
     // 16. STATE + per-coin tariff-path event.
-    this._totalSupply += BigInt(amount);
+    this._totalSupply += BigInt(amount) - offchainSum;
     this._settledSessions.add(toHex(sessionID));
     const seq = this.settlementCount;
     this._settleLog.set(seq, {
@@ -523,7 +543,10 @@ export class EBT {
     attestedTrustFloat, attestedOutstandingEbt, attestationEpoch, attestationSig,
     currentTime, now,
   }) {
-    if (BigInt(now ?? currentTime) < BigInt(currentTime)) revert('timestamp cannot be in the future');
+    // `now` = block time (default: currentTime). Ultrareview #3: recent, not just not-future.
+    const blockNow = BigInt(now ?? currentTime);
+    if (blockNow < BigInt(currentTime)) revert('timestamp cannot be in the future');
+    if (blockNow >= BigInt(currentTime) + TIME_SKEW) revert('STALE_TIMESTAMP');
     if (BigInt(amount) <= 0n) revert('Must redeem > 0');
     const rk = Number(redemptionKind);
     if (rk !== REDEMPTION_KES && rk !== REDEMPTION_KWH) revert('bad redemption kind');
@@ -542,9 +565,14 @@ export class EBT {
       if (!signatureValid(this._escrowAttestorPubkey, attHash, attestationSig)) {
         revert('ESCROW_ATTESTATION_SIG_INVALID');
       }
-      if (!(BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE >= BigInt(currentTime))) {
+      // Ultrareview #3: against block time, and each attestation once.
+      if (blockNow < BigInt(attestationEpoch)) revert('ESCROW_ATTESTATION_FUTURE');
+      if (!(blockNow < BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE)) {
         revert('ESCROW_ATTESTATION_STALE');
       }
+      const used = toHex(attHash);
+      if (this._usedEscrowAttestations.has(used)) revert('ESCROW_ATTESTATION_USED');
+      this._usedEscrowAttestations.add(used);
       const kesObligation = BigInt(amount) * BigInt(tariffPath.fiatValueAtMint);
       const required = BigInt(attestedOutstandingEbt) + kesObligation;
       if (!(BigInt(attestedTrustFloat) >= required)) revert('SOLVENCY_GUARD_FAILED');
@@ -572,13 +600,18 @@ export class EBT {
   // ---------------------------- manualReissue ------------------------------
   manualReissue({
     producerKey, producerAddr, amount, reasonCode, evidenceHash,
-    sourceTariffPath, currentTime, now, authoritySig, meterKey,
+    sourceTariffPath, currentTime, executedAt, now, authoritySig, meterKey,
   }) {
     if (BigInt(amount) <= 0n) revert('Must reissue > 0');
     if (BigInt(amount) > 1000000n) revert('Exceeds max reissue per call');
-    if (BigInt(now ?? currentTime) < BigInt(currentTime)) revert('timestamp cannot be in the future');
-    const earliest = this._lastReissueTime + 3600n;
-    if (BigInt(currentTime) < earliest) revert('Reissue cooldown not elapsed');
+    // Ultrareview #3: currentTime = approved proposal time; executedAt (default
+    // currentTime) is recent; the cooldown is in block time (`now`).
+    const exec = BigInt(executedAt ?? currentTime);
+    const blockNow = BigInt(now ?? exec);
+    if (blockNow < BigInt(currentTime)) revert('timestamp cannot be in the future');
+    if (blockNow < exec) revert('timestamp cannot be in the future');
+    if (blockNow >= exec + TIME_SKEW) revert('STALE_TIMESTAMP');
+    if (blockNow < this._lastReissueTime + TIME_SKEW + 3600n) revert('Reissue cooldown not elapsed');
 
     const msgHash = persistentHash([
       producerKey, u64ToBytes32(amount), u64ToBytes32(this.reissuanceCount),
@@ -597,14 +630,14 @@ export class EBT {
       amount: BigInt(amount),
       reasonCode: Number(reasonCode),
       evidenceHash: Buffer.from(evidenceHash),
-      reissuedAt: BigInt(currentTime),
+      reissuedAt: exec,
       tpScheduleId: Buffer.from(sourceTariffPath.scheduleId),
       tpClassPath: Buffer.from(sourceTariffPath.classPath),
       tpEpoch: BigInt(sourceTariffPath.epoch),
       tpFiatValueAtMint: BigInt(sourceTariffPath.fiatValueAtMint),
     });
     this.reissuanceCount += 1n;
-    this._lastReissueTime = BigInt(currentTime);
+    this._lastReissueTime = exec;
   }
 }
 

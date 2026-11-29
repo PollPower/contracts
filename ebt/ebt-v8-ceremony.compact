@@ -116,10 +116,19 @@ pure circuit CAL_MIRROR_STALE_TOLERANCE(): Uint<64> { return 64 as Uint<64>; }
 // TODO(calibration): CAL-vNext-M2 — Garrett + supervising session.
 pure circuit CAL_ESCROW_STALE_TOLERANCE(): Uint<64> { return 3600 as Uint<64>; }
 
+// Ultrareview #3: how old a caller-supplied time may be (seconds) where it is a
+// freshness or cooldown reference (redeem, manualReissue executedAt). Must match
+// TariffRegistry's TIME_SKEW(). TODO(calibration): Garrett. 300 s is a scaffold.
+pure circuit TIME_SKEW(): Uint<64> { return 300 as Uint<64>; }
+
 // CAL-2 — fiatValueAtMint sanity band (WI-06 CAL-2). Scaffold floor/ceil.
 // TODO(calibration): CAL-2 — bounds fiatValueAtMint at settle and redeem.
 pure circuit CAL_2_FIAT_FLOOR(): Uint<64> { return 1 as Uint<64>; }
 pure circuit CAL_2_FIAT_CEIL():  Uint<64> { return 1000000000 as Uint<64>; }
+
+// Ultrareview #10: proofs are accepted against the last REGISTRY_ROOT_WINDOW()
+// synced roots (see ebt-v8). TODO(calibration): window size — Garrett.
+pure circuit REGISTRY_ROOT_WINDOW(): Uint<64> { return 8 as Uint<64>; }
 
 // Registry action-log Merkle depth. MUST equal WI-13.2 ACTION_LOG_DEPTH.
 // TODO(calibration): CAL-13.2-D — leave 24 in lockstep with the registry; this
@@ -339,13 +348,22 @@ export ledger _registryActionLogHeadSeqMirror: Uint<64>;
 // the constructor), and the registry's entry count at the last sync.
 export sealed ledger _registry: TariffRegistryAnchor;
 export ledger _registryActionLogCountMirror: Uint<64>;
+// Ultrareview #10: recent synced roots (sync index <-> root), pruned to the window.
+export ledger _rootSyncCount: Counter;
+export ledger _rootBySync: Map<Uint<64>, Bytes<32>>;
+export ledger _syncOfRoot: Map<Bytes<32>, Uint<64>>;
 
 // Escrow solvency-attestation signer (design §6.4). Rotated via a multisig
 // setter (same shape as meter-authority rotation).
 export ledger _escrowAttestorPubkey: JubjubPoint;   // WI16-C-1c
+// Ultrareview #3: escrow attestations already used by a redemption (one use each).
+export ledger _usedEscrowAttestations: Set<Bytes<32>>;
 
 // settle audit log carrying per-coin TariffPath (design §2.3 / §5.2 step 15).
 export ledger _settleLog: Map<Uint<64>, SettleEntry>;
+
+// Ultrareview #8: off-chain-remit lane slices, owed in fiat (see ebt-v8).
+export ledger _offchainRemitAccrued: Map<Bytes<32>, Uint<128>>;
 
 // Transient Merkle-climb accumulator for EventProof reconstruction (locals are
 // immutable across for-loop iterations; matches the registry's _actionLogClimb
@@ -482,13 +500,16 @@ export pure circuit ownerDigest_execOwnerOp(
   ]);
 }
 
+// Ultrareview #3: + executedAt (the recent execution time; currentTime is the
+// council-approved proposal time).
 export pure circuit ownerDigest_manualReissue(
   producerKey: Bytes<32>, producerAddr: UserAddress, amount: Uint<128>, reasonCode: Uint<8>,
-  evidenceHash: Bytes<32>, sourceTariffPath: TariffPath, currentTime: Uint<64>,
+  evidenceHash: Bytes<32>, sourceTariffPath: TariffPath, currentTime: Uint<64>, executedAt: Uint<64>,
 ): Bytes<32> {
-  return persistentHash<Vector<7, Bytes<32>>>([
+  return persistentHash<Vector<8, Bytes<32>>>([
     producerKey, producerAddr.bytes, (amount as Field) as Bytes<32>, (reasonCode as Field) as Bytes<32>,
     evidenceHash, persistentHash<TariffPath>(sourceTariffPath), (currentTime as Field) as Bytes<32>,
+    (executedAt as Field) as Bytes<32>,
   ]);
 }
 
@@ -667,8 +688,22 @@ circuit verifyEventProof(entry: RegistryActionEntry, proof: EventProof): [] {
          "EVENT_PROOF_INVALID");
   const reconstructedRoot = reconstructActionLogRoot(
     proof.payloadHash, proof.merkleProof, proof.merkleSiblings);
-  assert(disclose(reconstructedRoot) == _registryActionLogRootMirror,
-         "EVENT_PROOF_INVALID");
+  // Ultrareview #10: any root in the recent-sync window.
+  assert(_syncOfRoot.member(disclose(reconstructedRoot)), "EVENT_PROOF_INVALID");
+}
+
+// Ultrareview #10: remember a newly synced root; forget the one leaving the window.
+circuit recordSyncedRoot(root: Bytes<32>): [] {
+  const r = disclose(root);
+  const i = _rootSyncCount.read() as Uint<64>;
+  _rootBySync.insert(i, r);
+  _syncOfRoot.insert(r, i);
+  if (i >= REGISTRY_ROOT_WINDOW()) {
+    const oldIdx = (i - REGISTRY_ROOT_WINDOW()) as Uint<64>;
+    _syncOfRoot.remove(_rootBySync.lookup(oldIdx));
+    _rootBySync.remove(oldIdx);
+  }
+  _rootSyncCount.increment(1);
 }
 
 // Slice policy: amt is within one base-unit of (amount * bps / 10000). Ported
@@ -790,6 +825,7 @@ export circuit syncRegistryRoot(): [] {
   if (count == _registryActionLogCountMirror && _registryActionLogRootMirror != pad(32, "")) {
     assert(root == _registryActionLogRootMirror, "REGISTRY_ROOT_REGRESSED");
   }
+  if (root != _registryActionLogRootMirror) { recordSyncedRoot(root); }
   _registryActionLogRootMirror = root;
   _registryActionLogCountMirror = count;
   _registryActionLogHeadSeqMirror = count == 0 as Uint<64> ? 0 as Uint<64> : (count - 1) as Uint<64>;
@@ -1083,12 +1119,25 @@ export circuit settle(
       right<ContractAddress, UserAddress>(UserAddress { bytes: disclose(m3.record.remitAddress) }));
   }
 
+  // Ultrareview #8: off-chain-remit lane slices are accrued, not minted.
+  const off0 = pop0 && m0.record.remittanceMode != 1 as Uint<8>;
+  const off1 = pop1 && m1.record.remittanceMode != 1 as Uint<8>;
+  const off2 = pop2 && m2.record.remittanceMode != 1 as Uint<8>;
+  const off3 = pop3 && m3.record.remittanceMode != 1 as Uint<8>;
+  if (off0) { accrueOffchainRemit(key0, dLaneAmts[0]); }
+  if (off1) { accrueOffchainRemit(key1, dLaneAmts[1]); }
+  if (off2) { accrueOffchainRemit(key2, dLaneAmts[2]); }
+  if (off3) { accrueOffchainRemit(key3, dLaneAmts[3]); }
+  const offchainSum = ((off0 ? dLaneAmts[0] : 0 as Uint<128>) + (off1 ? dLaneAmts[1] : 0 as Uint<128>)
+                     + (off2 ? dLaneAmts[2] : 0 as Uint<128>) + (off3 ? dLaneAmts[3] : 0 as Uint<128>)) as Uint<128>;
+
   _pendingOps = disclose((_pendingOps + opsAmt) as Uint<128>);
   _dividendAccrued = disclose((_dividendAccrued + divAmt) as Uint<128>);   // LD v3 budget
   _pendingDao = disclose((_pendingDao + daoAmt) as Uint<128>);
 
   // 16. STATE UPDATES + per-coin tariff-path event (I-14-E).
-  _totalSupply = disclose((_totalSupply + amount) as Uint<128>);
+  // Supply excludes off-chain lane slices (offchainSum <= amount by step 14).
+  _totalSupply = disclose((_totalSupply + (amount - offchainSum) as Uint<128>) as Uint<128>);
   _settledSessions.insert(disclose(sessionID));
   const seq = settlementCount.read();
   const settleEntry = SettleEntry {
@@ -1111,6 +1160,13 @@ export circuit settle(
     ...b8((disclose(chipUptimeMs) as Field) as Bytes<32>), ...b8((disclose(chipNonce) as Field) as Bytes<32>),
   ];
   emit(Misc { name: pad(32, "pp:ebt:v9:settleChip"), payload: flat as Bytes<256> });
+}
+
+// Ultrareview #8: add an off-chain lane slice to that lane's owed remittance.
+circuit accrueOffchainRemit(key: Bytes<32>, amt: Uint<128>): [] {
+  const k = disclose(key);
+  const prev = _offchainRemitAccrued.member(k) ? _offchainRemitAccrued.lookup(k) : 0 as Uint<128>;
+  _offchainRemitAccrued.insert(k, disclose((prev + amt) as Uint<128>));
 }
 
 // Per-slot settle checks: freshness (§3.3), liveness (four-part parts 2/3),

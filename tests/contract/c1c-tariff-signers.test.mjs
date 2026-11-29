@@ -176,8 +176,11 @@ async function registered() {
 }
 const retuneHash = (P, target, sid, split, rate, nonce, time = NOW) =>
   P.retuneAuthHash(target.addressBytes, sid, CLASS, split, rate, target.ledger()._currentEpoch, nonce, time);
-const retune = (target, sid, pk, sig, { split = SPLIT, rate = 110n, nonce = 1n } = {}) =>
-  target.call('retuneClass', sid, CLASS, split, rate, pk, sig, nonce, NOW, DIV, DIV);
+// Ultrareview #3: retuneClass needs a recent currentTime, so block time = NOW.
+const retune = (target, sid, pk, sig, { split = SPLIT, rate = 110n, nonce = 1n } = {}) => {
+  target.setTime(NOW);
+  return target.call('retuneClass', sid, CLASS, split, rate, pk, sig, nonce, NOW, DIV, DIV);
+};
 const BAD_OP = /RETUNE_OPERATOR_SIG_INVALID/;
 
 test('C1c-TR-O1 (negative, PoC): a lying witness and a garbage operator signature cannot retune', { skip }, async () => {

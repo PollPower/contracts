@@ -857,6 +857,8 @@ export circuit registerSchedule(
     disclose(nodeId),
     effectiveEpochBytes,
   ]);
+  // Ultrareview #9: a scheduleId is registered once (see tariff-registry-v1).
+  assert(!_registeredSchedules.member(disclose(scheduleId)), "SCHEDULE_ALREADY_REGISTERED");
 
   const record = ScheduleRecord {
     scheduleId:      disclose(scheduleId),
