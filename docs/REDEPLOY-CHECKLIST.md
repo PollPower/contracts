@@ -110,6 +110,10 @@ EBT v8:
   schedule's live lane total in the registry (`LANE_TOTAL_MISMATCH`), on top
   of the class total (`LANE_SUM_MISMATCH`). After a lane change, settles for a
   class wait for the lane mirror and a class retune.
+- **Settle clients (pp-settle-service)** treat `LANE_MIRROR_*`,
+  `SCHEDULE_NOT_LIVE` and `LANE_TOTAL_MISMATCH` as retry-later (the mirrors or
+  the registry epoch have not caught up), not as failures. `CLASS_NOT_LIVE` is
+  a configuration error (a chip bound to a class or schedule EBT does not have).
 - New ledger fields: `_rootSyncCount`, `_rootBySync`, `_syncOfRoot`,
   `_escrowRedeemedByAttestation`, `_latestEscrowEpoch`, `_kesRedemptionRate`,
   `_offchainRemitAccrued`, `_classRateMirror`.
