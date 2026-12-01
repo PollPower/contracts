@@ -29,6 +29,7 @@ import {
   ALL_STAGES, createGateRecorder, laneGates, escrowGate, insufficientFundsFor, nextRetuneNonce,
   ebtTokenTypeHex, amountOfToken, errorText, nodeRejectedUnbalanced,
 } from './gate-lib.mjs';
+import { TARIFF_SETUP, runSetup, setupSeqs } from './setup-order.mjs';
 import { createLedger9WalletProvider, createLedger9MidnightProvider } from '@midnight-ntwrk/midnight-js-types';
 import { PolkadotNodeClient, makeConfig as nodeClientConfig } from '@midnightntwrk/wallet-sdk-node-client';
 import { createSettleWatcherService } from '../watcher/settle-watcher-service.mjs';
@@ -286,16 +287,16 @@ async function mirrorAndAttest(dn, ebtAddress, flags, joinAs, { lane = true } = 
     throw new Error('JS action-log tree != the root EBT read from the TariffRegistry');
   }
   const sid = hexToBytes(S.scheduleId);
+  const at = setupSeqs(entries);   // first schedule, lane and class-retune entries (setup-order.mjs)
   if (!flags.mirrored) {
-    await ebt.callTx.mirrorScheduleLifecycle(entries[0], trL._registeredSchedules.lookup(sid), tree.proof(0));
-    await ebt.callTx.mirrorClassStatutoryTotal(entries[1], sid, CLASS, SPLIT, 100n, BigInt(S.retuneTime), tree.proof(1));
+    await ebt.callTx.mirrorScheduleLifecycle(entries[at.schedule], trL._registeredSchedules.lookup(sid), tree.proof(at.schedule));
+    await ebt.callTx.mirrorClassStatutoryTotal(entries[at.cls], sid, CLASS, SPLIT, 100n, BigInt(S.retuneTime), tree.proof(at.cls));
     flags.mirrored = true;
     save();
     console.log('[stack] schedule + class mirrored into EBT');
   }
   if (lane && !flags.laneMirrored) {
-    const seq = entries.findIndex((e) => Number(e.kind) === 1);
-    if (seq < 0) throw new Error('no LANE_REGISTERED entry in the TariffRegistry action log');
+    const seq = at.lane;
     const rec = findLane(trL, sid, LANE.leviedBy, LANE.laneKindByte);
     await ebt.callTx.mirrorRegisterLane(entries[seq], rec, tree.proof(seq));
     flags.laneMirrored = true;
@@ -315,9 +316,9 @@ async function mirrorAndAttest(dn, ebtAddress, flags, joinAs, { lane = true } = 
 }
 
 /**
- * The statutory lane: council-approved registerLane on the TariffRegistry.
- * Runs AFTER EBT is deployed and mirrored (fix #5), so every run exercises a
- * registry change that EBT must catch up with: sync, re-mirror, then settle.
+ * The statutory lane: council-approved registerLane on the TariffRegistry,
+ * effective at epoch 1 (the registry is at 0). Part of TARIFF_SETUP: before
+ * the class retune, which needs the lane live (setup-order.mjs).
  */
 async function registerStatutoryLane(dn) {
   if (S.laneRegistered) return;
@@ -333,7 +334,7 @@ async function registerStatutoryLane(dn) {
   const rec = findLane(L, lane.scheduleId, lane.leviedBy, lane.laneKindByte);
   S.laneRegistered = true;
   save();
-  console.log(`[stack] registry change after EBT's deploy: statutory lane registered: kind ${rec.laneKindByte}, ${rec.bpsShare} bps, remit mode ${rec.remittanceMode}, effective epoch ${rec.effectiveEpoch}`);
+  console.log(`[stack] statutory lane registered: kind ${rec.laneKindByte}, ${rec.bpsShare} bps, remit mode ${rec.remittanceMode}, effective epoch ${rec.effectiveEpoch}`);
 }
 
 /** 32-byte little-endian, as (x as Field) as Bytes<32>. */
@@ -351,7 +352,7 @@ async function advanceEpochNow(dn) {
   return from + 1n;
 }
 
-/** advanceEpochNow, once per run (the ebt stage). */
+/** advanceEpochNow, once per run (TARIFF_SETUP, after the lane: it goes live at epoch 1). */
 async function advanceRegistryEpoch(dn) {
   if (S.epochAdvanced) return;
   await advanceEpochNow(dn);
@@ -523,7 +524,12 @@ const STAGES = {
   },
 
   // TariffRegistry: staged deploy (ceremony variant + missing verifier keys),
-  // bootstrap, a council-approved + validator-signed schedule, a retuned class.
+  // bootstrap, then TARIFF_SETUP (setup-order.mjs, replayed offline in
+  // tests/contract/setup-order.test.mjs): a council-approved + validator-signed
+  // schedule and the statutory lane, both effective at epoch 1; the registry
+  // advanced to epoch 1 so the lane is live; then the class retuned with its
+  // 300-bps statutory share (retuneClass requires statutoryTotalBps == the live
+  // lane total, RETUNE_STATUTORY_MISMATCH; the 2026-12-01 pass failed here).
   async tariff(dn) {
     await deployTariffRegistry(suiteCtx(dn), DEVNET_INPUTS.tariff);
     const trMod = await loadModule('tariff-registry-v1');
@@ -535,7 +541,8 @@ const STAGES = {
       console.log('[stack] TR action log bootstrapped');
     }
     const self = hexToBytes(S.tr);
-    if (!S.scheduleId) {
+    const registerSchedule = async () => {
+      if (S.scheduleId) return;
       const opId = P.operatorKeyId(OPERATOR.pk);
       L = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
       const h = P.registerScheduleActionHash(self, NODE, new Uint8Array(32).fill(0x5c), opId, 100n, 1n, L._currentEpoch);
@@ -545,19 +552,27 @@ const STAGES = {
       S.scheduleId = Buffer.from(L._activeScheduleByNode.lookup(NODE)).toString('hex');
       save();
       console.log(`[stack] schedule registered: ${S.scheduleId}`);
-    }
-    if (!S.classRetuned) {
+    };
+    const retuneClass = async () => {
+      if (S.classRetuned) return;
       const sid = hexToBytes(S.scheduleId);
       const t = nowSec();
       L = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
-      const auth = P.retuneAuthHash(self, sid, CLASS, SPLIT, 100n, L._currentEpoch, 1n, t);
-      await tr.callTx.retuneClass(sid, CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), 1n, t,
+      const nonce = nextRetuneNonce(L, P.operatorKeyId(OPERATOR.pk), sid);
+      const auth = P.retuneAuthHash(self, sid, CLASS, SPLIT, 100n, L._currentEpoch, nonce, t);
+      await tr.callTx.retuneClass(sid, CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), nonce, t,
         { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
       S.classRetuned = true;
       S.retuneTime = t.toString();
       save();
-      console.log(`[stack] class retuned (statutory ${SPLIT.statutoryTotalBps} bps)`);
-    }
+      console.log(`[stack] class retuned at epoch ${L._currentEpoch} (statutory ${SPLIT.statutoryTotalBps} bps = the live lane)`);
+    };
+    await runSetup(TARIFF_SETUP, {
+      registerSchedule,
+      registerLane: () => registerStatutoryLane(dn),
+      advanceEpoch: () => advanceRegistryEpoch(dn),
+      retuneClass,
+    }, (m) => console.log(`[stack] ${m}`));
   },
 
   // EBT: staged deploy, registry mirrors through action-log proofs, producer
@@ -569,13 +584,11 @@ const STAGES = {
     const P = ebtMod.pureCircuits;
     const ebt = await join(dn, 'ebt-v8', S.ebt);
     const self = hexToBytes(S.ebt);
-    await mirrorAndAttest(dn, S.ebt, S, 'ebt-v8', { lane: false });
-    // A registry change after EBT's deploy (the lane), then sync + re-mirror (fix #5).
-    await registerStatutoryLane(dn);
+    // The schedule, the lane and the class retune (all set up in the tariff
+    // stage, registry at epoch 1), mirrored by their positions in the action
+    // log. Registry changes AFTER EBT's deploy (fix #5: sync, re-mirror) are
+    // exercised by the service stage's retune and the gate's lane scenarios.
     await mirrorAndAttest(dn, S.ebt, S, 'ebt-v8');
-    // Ultrareview #7: settle reads the registry's live epoch; the schedule and
-    // the lane take effect at epoch 1.
-    await advanceRegistryEpoch(dn);
     if (!S.chipRegistered) {
       const t = nowSec();
       // Ultrareview #6(a): the council binds the chip to its schedule and class.
@@ -858,9 +871,10 @@ const STAGES = {
     });
     // Registry gate on the real path (fix #5): a registry entry EBT has not
     // synced, so the adapter's first settle must sync EBT itself, re-check,
-    // then plan. The entry is a retune of ANOTHER class (nonce 1, the first of
-    // epoch 1): since review 2026-11-29 a retune of the chip's own class, even
-    // to the same split, waits for its re-mirror (CLASS_MIRROR_STALE).
+    // then plan. The entry is a retune of ANOTHER class (the next nonce of
+    // epoch 1: the tariff stage's retune took the first): since review
+    // 2026-11-29 a retune of the chip's own class, even to the same split,
+    // waits for its re-mirror (CLASS_MIRROR_STALE).
     if (!S.gateRetuned) {
       const trMod = await loadModule('tariff-registry-v1');
       const P = trMod.pureCircuits;
@@ -870,8 +884,9 @@ const STAGES = {
       const t = nowSec();
       const L = await ledgerOf(dn, 'tariff-registry-v1', S.tr);
       const GATE_CLASS = new Uint8Array(32).fill(0xc2);
-      const auth = P.retuneAuthHash(trSelf, sid, GATE_CLASS, SPLIT, 100n, L._currentEpoch, 1n, t);
-      await tr.callTx.retuneClass(sid, GATE_CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), 1n, t,
+      const nonce = nextRetuneNonce(L, P.operatorKeyId(OPERATOR.pk), sid);
+      const auth = P.retuneAuthHash(trSelf, sid, GATE_CLASS, SPLIT, 100n, L._currentEpoch, nonce, t);
+      await tr.callTx.retuneClass(sid, GATE_CLASS, SPLIT, 100n, OPERATOR.pk, signMessage(P.signerMessage(auth), OPERATOR.sk), nonce, t,
         { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
       S.gateRetuned = true;
       save();

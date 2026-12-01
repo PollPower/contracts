@@ -16,14 +16,35 @@ covers what changes in public, and when.
 On top of the existing G16 steps (TR bootstrap, charter root, schedule, lanes,
 K5 swap), before the first settle or redemption:
 
+- [ ] **Run the setup in the new order** (2026-12-01): the class retune now
+      needs its lanes live (`RETUNE_STATUTORY_MISMATCH`), so the earlier plan
+      (retune at step 4, lanes at step 5) is refused at the retune. Order, as
+      `tooling/devnet/setup-order.mjs` `G16_SETUP` (printed by
+      `preprod-ceremony.mjs` after the tariff step; replayed offline by
+      `tests/contract/setup-order.test.mjs` SO-4, the old order refused in SO-5):
+      1. TR `bootstrapActionLog(24)` (deploy wallet);
+      2. TR `advanceEpoch(1, rate, charter root)` (ring 2-of-3);
+      3. TR `registerSchedule`, effective epoch 2 (ring 2-of-3 + validator);
+      4. TR `registerLane` per statutory lane, effective epoch 2 (ring 2-of-3 each);
+      5. TR `advanceEpoch(2)`: schedule and lanes live (ring 2-of-3; one more
+         ring round than the earlier plan, the same advance the next item
+         needs anyway);
+      6. TR `retuneClass` per class, statutory = the live lane total (operator);
+      7. EBT `syncRegistryRoot` + mirror schedule, lanes, class retunes;
+      8. EBT K5 swap (owner K4).
+      Not in this repo and still in the old order: the G16 plan in
+      `pollpower-ops/contracts/preprod-ceremony-checklist.md` §5a and
+      `tooling/g16/g16-step.mjs` / `council-approve.mjs` on branch
+      `wi16-g16-prep`. Reorder them before G16 runs.
+
 - [ ] **Confirm `settleView` is installed** on the new TariffRegistry: it is
       in the ceremony registry deploy (not a later insert), so check the
       deployed state's operations include `settleView` with the build's key
       (`checkFinalized` against `build/l9/tariff-registry-v1` does this; record
       the result). Without it every settle fails.
 - [ ] **Advance the registry to the schedule's effective epoch** (council
-      `advanceEpoch`). Settle now reads the registry's live epoch and refuses
-      `SCHEDULE_NOT_LIVE` before it.
+      `advanceEpoch`; step 5 of the order above). Settle now reads the
+      registry's live epoch and refuses `SCHEDULE_NOT_LIVE` before it.
 - [ ] **Register every chip with its schedule and class** (council):
       `registerChip(..., scheduleId, classPath, currentTime)`, approved as
       `councilChipHash(self, 1, chipPubkey, hwId, meterKeyHash, producerKey,

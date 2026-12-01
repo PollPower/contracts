@@ -45,10 +45,10 @@ export class ActionLogTree {
   }
 }
 
-const NODE = b32(0x0e);
+export const NODE = b32(0x0e);
 const ZERO = b32(0);
 export const charterProof = { siblings: Array(12).fill(ZERO), indices: Array(12).fill(false) };
-const charterRoot = (() => {
+export const charterRoot = (() => {
   let h = runtimePersistentHash([padTag('pp:fed:charter:leaf'), NODE]);
   for (let i = 0; i < 12; i++) h = runtimePersistentHash([padTag('pp:fed:charter:node'), h, ZERO]);
   return h;
@@ -129,7 +129,8 @@ export async function settleWorld(opts = {}) {
   // retunes to the full split.
   const wanted = opts.split ?? SPLIT;
   const initialSplit = { ...wanted, producerShareBps: wanted.producerShareBps + wanted.statutoryTotalBps, statutoryTotalBps: 0n };
-  await retune(initialSplit, 100n, 1n, T0);
+  // opts.initialClass false: no class yet (the setup-order tests retune it themselves).
+  if (opts.initialClass !== false) await retune(initialSplit, 100n, 1n, T0);
 
   // --- the action log, mirrored in JS --------------------------------------
   const tree = new ActionLogTree();
@@ -164,7 +165,7 @@ export async function settleWorld(opts = {}) {
   const mirrorClass = (seq, split, rate = 100n, at = T0) =>
     ebt.call('mirrorClassStatutoryTotal', entries[seq], scheduleId, CLASS, split, rate, at, tree.proof(seq));
   await mirrorSchedule(0);
-  await mirrorClass(classSeq, initialSplit);
+  if (opts.initialClass !== false) await mirrorClass(classSeq, initialSplit);
 
   // --- producer --------------------------------------------------------------
   const producerKey = b32(0x63);
