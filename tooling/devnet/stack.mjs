@@ -26,7 +26,7 @@ import { createLdRelay } from '../ld/ld-relay.mjs';
 import { planSettle, planSettleArgs, classKeyOf, laneKeyOf } from '../settle/settle-plan.mjs';
 import * as Rx from 'rxjs';
 import {
-  ALL_STAGES, createGateRecorder, laneGates, escrowGate, insufficientFundsFor, nextRetuneNonce,
+  ALL_STAGES, createGateRecorder, laneGates, escrowGate, insufficientFundsFor, nextRetuneNonce, nodeRefusedWith,
   ebtTokenTypeHex, amountOfToken, errorText, nodeRejectedUnbalanced,
 } from './gate-lib.mjs';
 import { unregisteredChipSettleArgs, redeemCallArgs, tamperSettle } from './stage-args.mjs';
@@ -679,7 +679,7 @@ const STAGES = {
         return { refused: false, why: `accepted (${status ?? 'no status'})` };
       } catch (e) {
         const msg = [/** @type {any} */ (e)?.message, /** @type {any} */ (e)?.cause?.message, /** @type {any} */ (e)?.cause?.cause?.message].filter(Boolean).join(' | ');
-        return { refused: true, why: msg.replace(/\s+/g, ' ').slice(0, 220) };
+        return { refused: true, why: msg.replace(/\s+/g, ' ').slice(0, 220), error: e };
       }
     };
     const providers = /** @type {any} */ (dn.providersFor('ebt-v8'));
@@ -742,10 +742,14 @@ const STAGES = {
 
     // SD-4..6: an outsider (fresh signing key) tries every maintenance action.
     const attacker = L9.sampleSigningKey();
+    // Each refusal must be the node's exact code (gate-lib NODE_MAINTENANCE_CODES;
+    // Garrett 2026-12-01: same rule as the gate). An outsider's signature does
+    // not verify for the committee: 135 InvalidCommitteeSignature.
     const attempt = async (/** @type {string} */ id, /** @type {any[]} */ updates, /** @type {() => Promise<boolean>} */ unchanged) => {
       const st = await liveState(dn, 'ebt-v8', A.ebt);
       const r = await refused(() => submitMaintenance(providers, A.ebt, st, updates, [attacker], dn.net.networkId));
-      check(id, r.refused && await unchanged(), r.why);
+      const code = nodeRefusedWith(r.error, 135);
+      check(id, r.refused && code.ok && await unchanged(), r.refused ? code.why : r.why);
     };
     await attempt('SD-4 outsider inserts the genuine registerChip key', [vkInsert('registerChip', keys.get('registerChip'))],
       async () => (await liveState(dn, 'ebt-v8', A.ebt)).operation('registerChip') === undefined);
@@ -772,16 +776,19 @@ const STAGES = {
 
     // SD-10..12: after the lock, even the deployer's own key can change nothing.
     const deployerKey = await providers.privateStateProvider.getSigningKey(A.ebt);
-    const after = async (/** @type {string} */ id, /** @type {any[]} */ updates, /** @type {any[]} */ signers) => {
+    // Exact node codes: the deployer key is no longer in the (locked) committee,
+    // 134 KeyNotInCommittee; no signature at all, 136 ThresholdMissed.
+    const after = async (/** @type {string} */ id, /** @type {any[]} */ updates, /** @type {any[]} */ signers, /** @type {number} */ want) => {
       const st = await liveState(dn, 'ebt-v8', A.ebt);
       const r = await refused(() => submitMaintenance(providers, A.ebt, st, updates, signers, dn.net.networkId));
+      const code = nodeRefusedWith(r.error, want);
       const fz = checkFinalized(await liveState(dn, 'ebt-v8', A.ebt), full);
-      check(id, r.refused && fz.ok, r.why);
+      check(id, r.refused && code.ok && fz.ok, r.refused ? code.why : r.why);
     };
-    await after('SD-10 deployer key removes settle after the lock', [vkRemove('settle')], [deployerKey]);
+    await after('SD-10 deployer key removes settle after the lock', [vkRemove('settle')], [deployerKey], 134);
     await after('SD-11 deployer key restores its authority after the lock',
-      [replaceAuthority(new L9.ContractMaintenanceAuthority([L9.signatureVerifyingKey(deployerKey)], 1, (await liveState(dn, 'ebt-v8', A.ebt)).maintenanceAuthority.counter + 1n))], [deployerKey]);
-    await after('SD-12 unsigned update after the lock', [vkRemove('settle')], []);
+      [replaceAuthority(new L9.ContractMaintenanceAuthority([L9.signatureVerifyingKey(deployerKey)], 1, (await liveState(dn, 'ebt-v8', A.ebt)).maintenanceAuthority.counter + 1n))], [deployerKey], 134);
+    await after('SD-12 unsigned update after the lock', [vkRemove('settle')], [], 136);
 
     // RA-chain (fix #5): no key can install a root. The finalized EBT has no
     // root or head setter, and its root is the one it read from the registry.

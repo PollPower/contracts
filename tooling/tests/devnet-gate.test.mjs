@@ -7,7 +7,9 @@ import assert from 'node:assert/strict';
 import {
   GATE_IDS, ALL_STAGES, errorText, matchesRefusal, expectRefusal, insufficientFundsFor,
   createGateRecorder, laneGates, escrowGate, amountOfToken, nodeRejectedUnbalanced,
+  nodeRefusedWith, nodeCustomError, NODE_MAINTENANCE_CODES,
 } from '../devnet/gate-lib.mjs';
+import { RpcCoder } from '@polkadot/rpc-provider/coder';
 
 class TaggedInsufficient extends Error {
   constructor(tokenType) { super('Insufficient funds'); this._tag = 'Wallet.InsufficientFunds'; this.tokenType = tokenType; this.amount = 5n; }
@@ -195,4 +197,64 @@ test('DGL-10 (negative): the escrow gate fails when redeem never refuses', async
   const g = createGateRecorder({ log: () => {} });
   await escrowGate(ops, g, { rate: 2n, outstanding: 250n, step: 100n });
   assert.equal(g.summary()['DG-8'].result, 'fail');
+});
+
+// Attacks SD-4..7, SD-10..12 (Garrett, 2026-12-01): a refused maintenance
+// update passes only with the node's exact code, as the gate's negatives do.
+// Codes (midnight-node 86774edf, ledger/src/ledger_9/types.rs MalformedError):
+// 134 KeyNotInCommittee, 135 InvalidCommitteeSignature, 136 ThresholdMissed.
+// Shapes: the node's JSON-RPC error decoded by Polkadot's own RpcCoder (its
+// message is exactly the devnet log line recorded 2026-12-01, "1010: Invalid
+// Transaction: Custom error: 135"), raw, and as midnight-js ProviderFailedError
+// carries it: each cause rebuilt as a plain "ClassName: redacted message" error
+// with no own properties (sanitizeProviderCause, not exported).
+const RECORDED = (/** @type {number} */ n) => `1010: Invalid Transaction: Custom error: ${n}`;
+const nodeError = (/** @type {number} */ code, /** @type {string} */ data) => {
+  try { new RpcCoder().decodeResponse({ id: 1, jsonrpc: '2.0', error: { code, message: code === 1010 ? 'Invalid Transaction' : 'Transaction is temporarily banned', data } }); } catch (e) { return /** @type {any} */ (e); }
+  throw new Error('decodeResponse did not throw');
+};
+const sanitized = (/** @type {any} */ e) => new Error(`${e.constructor.name}: ${e.message}`);
+const providerFailed = (/** @type {any} */ inner) => {
+  const rpc = typeof inner === 'string' ? new Error(`RpcError: ${inner}`) : sanitized(inner);
+  const sub = new Error('SubmissionError: Transaction submission error', { cause: rpc });
+  return new Error('submitTx rejected the transaction. The provider\'s own failure is on `cause`, with its message redacted of anything that could carry transaction or witness material; read the provider\'s own logs for the unredacted detail.', { cause: sub });
+};
+
+test('DGL-12b: the decoded node error is the recorded log line', () => {
+  const e = nodeError(1010, 'Custom error: 135');
+  assert.equal(e.message, RECORDED(135));
+  assert.equal(e.code, 1010);
+});
+
+test('DGL-12: the maintenance codes are the node\'s', () => {
+  assert.deepEqual([...NODE_MAINTENANCE_CODES], [[134, 'KeyNotInCommittee'], [135, 'InvalidCommitteeSignature'], [136, 'ThresholdMissed']]);
+});
+
+test('DGL-13: each recorded refusal matches its own code, through the redacted provider chain and raw', () => {
+  for (const [n, name] of NODE_MAINTENANCE_CODES) {
+    const real = nodeError(1010, `Custom error: ${n}`);
+    const r = nodeRefusedWith(providerFailed(real), n);
+    assert.equal(r.ok, true, r.why);
+    assert.ok(r.why.includes(`Custom error: ${n} (${name})`), r.why);
+    assert.equal(nodeRefusedWith(real, n).ok, true, 'raw RpcError');
+    assert.equal(nodeCustomError(providerFailed(real))?.custom, n);
+  }
+});
+
+test('DGL-14 (negative): any other refusal fails the step', () => {
+  // another maintenance code
+  assert.equal(nodeRefusedWith(providerFailed(RECORDED(134)), 135).ok, false);
+  assert.equal(nodeRefusedWith(providerFailed(RECORDED(136)), 134).ok, false);
+  // a longer number, a non-pool code, no 1010 at all
+  assert.equal(nodeRefusedWith(providerFailed(RECORDED(1350)), 135).ok, false);
+  assert.equal(nodeRefusedWith(providerFailed(nodeError(1012, 'Custom error: 135')), 135).ok, false);
+  assert.equal(nodeRefusedWith(nodeError(1012, 'Custom error: 135'), 135).ok, false);
+  assert.equal(nodeRefusedWith(new Error('Custom error: 135'), 135).ok, false);
+  // the wrapper alone (what the old check accepted), a connection error, a contract refusal
+  assert.equal(nodeRefusedWith(new Error('submitTx rejected the transaction.'), 135).ok, false);
+  assert.equal(nodeRefusedWith(providerFailed('WebSocket is not connected'), 135).ok, false);
+  assert.equal(nodeRefusedWith(new Error('failed assert: CHIP_NOT_REGISTERED'), 135).ok, false);
+  assert.equal(nodeRefusedWith(undefined, 135).ok, false);
+  // a code the table does not know is refused, not guessed
+  assert.throws(() => nodeRefusedWith(providerFailed(RECORDED(137)), 137), /unknown/);
 });

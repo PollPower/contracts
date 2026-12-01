@@ -137,6 +137,47 @@ export function nodeRejectedUnbalanced(/** @type {any} */ e) {
   return { ok: false, why: `not the node's unbalanced refusal: ${errorText(e).replace(/\s+/g, ' ').slice(0, 300)}` };
 }
 
+/**
+ * The node's refusals of a maintenance update (midnight-node 86774edf,
+ * ledger/src/ledger_9/types.rs MalformedError => Custom code): attacks SD-4..7
+ * (outsider key: InvalidCommitteeSignature), SD-10..11 (deployer key after the
+ * lock: KeyNotInCommittee), SD-12 (unsigned: ThresholdMissed).
+ */
+export const NODE_MAINTENANCE_CODES = new Map([[134, 'KeyNotInCommittee'], [135, 'InvalidCommitteeSignature'], [136, 'ThresholdMissed']]);
+const NODE_CODE_NAMES = new Map([...NODE_MAINTENANCE_CODES, ...NODE_UNBALANCED_CODES]);
+
+/**
+ * The node pool's invalid-transaction refusal anywhere in `e`'s chain:
+ * { custom, text } when one link is 1010 Invalid Transaction with "Custom
+ * error: N", by its numeric code (raw Polkadot RpcError) or by its text
+ * (midnight-js ProviderFailedError rebuilds each cause as a plain error whose
+ * message keeps "1010: Invalid Transaction: Custom error: N" and nothing else).
+ */
+export function nodeCustomError(/** @type {any} */ e) {
+  for (const x of errorNodes(e)) {
+    if (typeof x !== 'object' || x === null) continue;
+    const t = `${x.message ?? ''} ${typeof x.data === 'string' ? x.data : x.data === undefined ? '' : jsonSafe(x.data)}`;
+    const pool = x.code === POOL_INVALID_TX || /(?<![0-9])1010: Invalid Transaction/.test(t);
+    const m = /Custom error: ([0-9]+)(?![0-9])/.exec(t);
+    if (pool && m) return { custom: Number(m[1]), text: t.replace(/\s+/g, ' ').trim() };
+  }
+  return null;
+}
+
+/**
+ * Passes only when the node refused with exactly `custom` (a code the table
+ * knows; an unknown one throws rather than guess its meaning).
+ * @returns {{ ok: boolean, why: string }}
+ */
+export function nodeRefusedWith(/** @type {any} */ e, /** @type {number} */ custom) {
+  const name = NODE_CODE_NAMES.get(custom);
+  if (!name) throw new Error(`nodeRefusedWith: unknown node code ${custom}`);
+  const got = nodeCustomError(e);
+  if (got && got.custom === custom) return { ok: true, why: `node refused: ${POOL_INVALID_TX} Invalid Transaction, Custom error: ${custom} (${name})` };
+  if (got) return { ok: false, why: `node refused with Custom error: ${got.custom} (${NODE_CODE_NAMES.get(got.custom) ?? 'unknown'}), not ${custom} (${name})` };
+  return { ok: false, why: `not the node's ${custom} (${name}) refusal: ${errorText(e).replace(/\s+/g, ' ').slice(0, 300)}` };
+}
+
 /** EBT's unshielded token: tokenType(pad(32, "pollpower:ebt:v8:epoch1"), self) (ebtColor()). */
 export const EBT_TOKEN_DOMAIN = 'pollpower:ebt:v8:epoch1';
 export const ebtTokenTypeHex = (/** @type {string} */ ebtAddressHex) =>
