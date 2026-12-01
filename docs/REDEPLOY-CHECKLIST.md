@@ -10,6 +10,16 @@ covers what changes in public, and when.
 
 - [ ] **Devnet gate:** every entry in [`DEVNET-GATE.md`](./DEVNET-GATE.md)
       passes on a devnet pass with the exact builds to be deployed.
+- [x] **Deploy weights measured on the landed transactions** (2026-12-01,
+      ceremony dry run, `tooling/deploy/block-weight.mjs`; details in
+      DEVNET-GATE "DG-6 measurements"). Share of one block, all
+      `bytesWritten`, against the 60% single-tx ceiling: Council 50.1%
+      (margin 9.9 pts), TariffRegistry 50.4% with `settleView` (9.6 pts),
+      EBT 42.8% (17.2 pts), Living Dividend 47.4% (12.6 pts); key inserts
+      3.4-5.3% each. Accepted as is (Garrett, 2026-12-01): precedent, the
+      Council deploy landed on Preprod at 50.1% on 2026-11-26. Use landed
+      measurements: the offline estimator (`measure-deploy-cost-l9.mjs`)
+      under-reads by about 10 points.
 
 ## G16 post-deploy setup: additions for this build
 
@@ -70,7 +80,8 @@ K5 swap), before the first settle or redemption:
       pass and the dry run proved, and the ceremony refuses builds or deploy
       code that differ from the qualifying pass. Measure each landed deploy
       afterwards with `tooling/deploy/block-weight.mjs --record
-      build/preprod/ceremony-record.json`.
+      build/preprod/ceremony-record.json`; expect the dry-run figures
+      (Council 50.1%, TariffRegistry 50.4%, EBT 42.8%, Living Dividend 47.4%).
 
 ## Redeploy day: public updates
 
