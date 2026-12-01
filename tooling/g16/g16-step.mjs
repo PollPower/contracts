@@ -10,6 +10,12 @@
 //   ebt-mirror  EBT syncRegistryRoot + mirror schedule/lanes/class  no key
 //   k5-swap     EBT execOwnerOp(1) = setMeterAuthority              owner key (K4)
 //
+// After G16 (per producer; not a G16_SETUP step):
+//   attest-producer  EBT attestProducerOwnership --producer <file>  owner key (K4)
+//      file: { producerKeyHex, meterKeyHashHex, reasonCode, evidenceHashHex }
+//   (chip registration and the KES rate are council actions: council-approve
+//    --action ebt-chip / ebt-kes-rate)
+//
 //   node tooling/g16/g16-step.mjs <step> --g16 <params.json> --inputs <inputs.json> [--record <ceremony record>]
 //        [--key <file> (passphrase in G16_KEY_PASSPHRASE) | --dry-keys <file>]
 //        (--i-have-garretts-go-ahead | --devnet-dry-run [--wallet-state <file>])
@@ -26,12 +32,13 @@ import { ROOT, loadModule } from '../deploy/network.mjs';
 import { reader } from '../council/council-approve.mjs';
 import { planBootstrap, planRetune, planEbtMirror, planK5Swap, g16Rows } from './g16-lib.mjs';
 import { loadG16, trWitnesses, signer } from './g16-context.mjs';
+import { parseProducer, planAttestProducer } from './post-g16-lib.mjs';
 import { ActionLogTree } from '../../tests/contract/settle-world.mjs';
 import { bytesToHex, hexToBytes } from '../bytes.mjs';
 import { privateStatePassword } from '../wallet/private-state-password.mjs';
 
-const STEPS = ['status', 'bootstrap', 'retune', 'ebt-mirror', 'k5-swap'];
-const KEY_ROLE = /** @type {Record<string, string>} */ ({ retune: 'operator', 'k5-swap': 'owner' });
+const STEPS = ['status', 'bootstrap', 'retune', 'ebt-mirror', 'k5-swap', 'attest-producer'];
+const KEY_ROLE = /** @type {Record<string, string>} */ ({ retune: 'operator', 'k5-swap': 'owner', 'attest-producer': 'owner' });
 const nowSec = () => BigInt(Math.floor(Date.now() / 1000) - 120);   // safely not ahead of block time, well inside TIME_SKEW
 
 /** The JS action-log tree and entries, from a TR ledger. */
@@ -136,6 +143,11 @@ async function main() {
     const { tree, entries } = actionLogOf(trL);
     calls = planEbtMirror(trL, eL, g, tree, entries).map((c) => ({ build: 'ebt-v8', address: rec.ebt, ...c }));
     if (!calls.length) console.log(`${tag} EBT mirrors are current`);
+  } else if (step === 'attest-producer') {
+    if (!arg('--producer')) throw new Error('--producer <file> is required ({ producerKeyHex, meterKeyHashHex, reasonCode, evidenceHashHex })');
+    const p = planAttestProducer(eL, parseProducer(JSON.parse(fs.readFileSync(String(arg('--producer')), 'utf8'))), t);
+    if (p.done) console.log(`${tag} ${p.done}`);
+    else calls = [{ build: 'ebt-v8', address: rec.ebt, circuit: /** @type {string} */ (p.circuit), args: [.../** @type {any[]} */ (p.args), /** @type {any} */ (keys).signOwner(ebtMod, p.circuit, p.args, ebt, p.nonce)] }];
   } else if (step === 'k5-swap') {
     const p = planK5Swap(eL, g);
     if (p.done) console.log(`${tag} ${p.done}`);
@@ -175,6 +187,17 @@ async function main() {
     if ('close' in wallet) { await wallet.close(); console.log(`${tag} wallet state saved`); }
   }
   // Read back: the step must now report done (the indexer can lag a block).
+  if (step === 'attest-producer') {
+    const prod = parseProducer(JSON.parse(fs.readFileSync(String(arg('--producer')), 'utf8')));
+    let d;
+    for (let i = 0; i < 20 && !d; i++) {
+      d = planAttestProducer(await rd.ledger('ebt-v8', rec.ebt), prod, t).done;
+      if (!d) await new Promise((r) => setTimeout(r, 6000));
+    }
+    console.log(`${tag} attest-producer: ${d ?? 'NOT attested'}`);
+    if (!d) throw new Error('attest-producer does not read back as done');
+    return;
+  }
   let row;
   for (let i = 0; i < 20; i++) {
     row = (await g16Status(rd, rec, g)).find((r) => r.id === step);

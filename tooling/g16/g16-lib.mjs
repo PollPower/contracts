@@ -352,8 +352,8 @@ export function planRetune(/** @type {any} */ trP, /** @type {Uint8Array} */ tr,
  * ledger (checked against the TR root here). Returns the calls in order.
  */
 export function planEbtMirror(/** @type {any} */ trL, /** @type {any} */ eL, /** @type {G16} */ g, /** @type {{ root: () => Uint8Array, proof: (seq: number) => any }} */ tree, /** @type {any[]} */ entries) {
-  if (!eq(tree.root(), trL.registryActionLogRoot)) throw new Error('JS action-log tree != the TariffRegistry root');
   const { sid } = activeSchedule(trL, g);
+  if (!eq(tree.root(), trL.registryActionLogRoot)) throw new Error('JS action-log tree != the TariffRegistry root');
   const k = g.klass;
   const ce = trL._classEntries.member(registryClassKeyOf(sid, k.classPath)) ? trL._classEntries.lookup(registryClassKeyOf(sid, k.classPath)) : null;
   if (!ce || BigInt(ce.bps.statutoryTotalBps) !== k.split.statutoryTotalBps) throw new Error('REFUSED: retune the class first (step retune)');

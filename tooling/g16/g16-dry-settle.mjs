@@ -1,9 +1,9 @@
 // @ts-check
 // DEVNET DRY RUN ONLY: after G16, one settle on the set-up suite, to show the
-// setup pays. Not a G16 step and not a ceremony tool: the per-producer steps it
-// needs have no ceremony tool yet (attestProducerOwnership by the owner; chip
-// registration by council approval), so it does them here with the dry run's
-// throwaway keys:
+// setup pays. Not a G16 step and not a ceremony tool. The per-producer steps it
+// needs have real tools since 2026-12-01 (g16-step attest-producer;
+// council-approve --action ebt-chip); this script does them inline with the dry
+// run's throwaway keys so the dry run stays one command:
 //   1. attestProducerOwnership   (owner K4, dry key)
 //   2. registerChip              (council 2-of-3 with the dry-run council keys;
 //                                 bound to the G16 schedule and class)

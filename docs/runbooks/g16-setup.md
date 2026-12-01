@@ -45,17 +45,29 @@ Each council step goes through `council-approve`, one action at a time:
 - An approved but unexecuted action: run `execute` with its pending file.
   `council-approve status --pending <file>` shows the approvals so far.
 
-## Not G16 (per producer, after G16)
+## After G16_SETUP: producers, chips, the KES rate
 
-These have no ceremony tool yet:
+These are not G16_SETUP steps. Run them once G16 reads all `done`:
 
-- `attestProducerOwnership` (owner).
-- `registerChip` (council approval of `councilChipHash`, bound to the schedule
-  and class).
-- `setKesRedemptionRate` (council).
+| Step | What | Who | Command |
+|---|---|---|---|
+| `attest-producer` | EBT `attestProducerOwnership` (once per producer and meter) | owner K4 | `g16-step attest-producer --producer <producer.json>` |
+| `ebt-chip` | EBT `registerChip`, bound to the G16 schedule and class (per chip) | ring 2-of-3 | `council-approve --action ebt-chip --chip <chip.json>` |
+| `ebt-kes-rate` | EBT `setKesRedemptionRate` (KES per EBT, within the CAL-2 band) | ring 2-of-3 | `council-approve --action ebt-kes-rate --rate <n>` |
 
-The devnet dry run does the first two in `tooling/g16/g16-dry-settle.mjs`,
-then settles once to show the lane is paid.
+- **Producer file:** `{ producerKeyHex, meterKeyHashHex, reasonCode, evidenceHashHex }`.
+- **Chip file:** `{ chipPubkeyHex, hwIdHex, meterKeyHashHex, producerKeyHex, producerAddrHex, classPathHex? }`.
+  `classPathHex` defaults to the G16 class.
+- **Approval hashes:** `ebt-chip` and `ebt-kes-rate` approve `councilChipHash` (op 1) and
+  `councilKesRateHash`, the same ones `docs/hash-vectors.json` pins for the
+  admin app.
+- **Refusals:**
+  - `ebt-chip` before G16 has a live schedule and a mirrored class.
+  - `ebt-chip` for a chip already bound differently: rebinding is revoke + register.
+  - `ebt-kes-rate` outside 1..1,000,000,000 (`KES_RATE_OUT_OF_BAND`).
+  - Anything already done. Run again, each reports done or refuses to prepare.
+- **Order for a producer to settle:** `attest-producer`, then `ebt-chip`.
+  KES redemptions also need `ebt-kes-rate`, and an escrow attestation.
 
 ## Devnet dry run
 

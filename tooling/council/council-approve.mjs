@@ -2,9 +2,10 @@
 // Council approval with the rings (Multisig v8). Actions (council-actions.mjs):
 // ld-bind (EBT op 0, done on Preprod 2026-11-26), and for G16 (G16_SETUP order)
 // tr-charter, tr-schedule (the validator key K1 signs at execute), tr-lane
-// (--lane <i>) and tr-advance. prepare refuses an action the chain already has.
+// (--lane <i>) and tr-advance; after G16, ebt-chip (--chip <file>) and
+// ebt-kes-rate (--rate <n>). prepare refuses an action the chain already has.
 //
-//   prepare  --action <name> --out <pending.json> [--g16 <params>] [--lane i]   read-only: computes the hash to sign
+//   prepare  --action <name> --out <pending.json> [--g16 <params>] [--lane i | --chip <file> | --rate n]   read-only: computes the hash to sign
 //   status   --pending <pending.json>                                    read-only: approvals so far
 //   submit   --pending <pending.json> --result <ring-result.json> [--slot N]   one approval (a transaction)
 //   execute  --pending <pending.json> [--g16 <params>] [--key <file> | --dry-keys <file>]   runs the approved action (a transaction)
@@ -107,7 +108,8 @@ async function main() {
     if (!arg('--out') || fs.existsSync(out)) throw new Error('--out <new pending.json> is required and must not exist');
     const ms = await loadModule('multisig-v8');
     const t = nowSec();
-    const prep = await action.prepare({ ...ctx, rec }, t, { lane: arg('--lane') });
+    const chip = arg('--chip') ? JSON.parse(fs.readFileSync(String(arg('--chip')), 'utf8')) : undefined;
+    const prep = await action.prepare({ ...ctx, rec }, t, { lane: arg('--lane'), chip, rate: arg('--rate') });
     const msL = await rd.ledger('multisig-v8', rec.council);
     assertSlotsMatchFile(slotsFromLedger(msL), JSON.parse(fs.readFileSync(councilKeys, 'utf8')).council);
     const epoch = BigInt(msL._epoch);

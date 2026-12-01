@@ -10,6 +10,8 @@
 //   tr-schedule  TR registerSchedule, effective epoch 2 (+ validator K1 signature at execute)  (G16 step schedule)
 //   tr-lane      TR registerLane: one statutory lane (--lane <index> in the G16 params)     (G16 step lanes)
 //   tr-advance   TR advanceEpoch to 2: the schedule and every lane go live    (G16 step advance)
+//   ebt-chip     EBT registerChip: a chip bound to the G16 schedule and class (--chip <file>)   (after G16)
+//   ebt-kes-rate EBT setKesRedemptionRate (--rate <KES per EBT>)                               (after G16)
 //
 // A pending file stores the action, the addresses, the time and epoch it was
 // prepared at and the action hash. execute re-plans from the chain with the
@@ -19,6 +21,7 @@
 // key: the validator signature is made by the caller's signer.
 import { bytesToHex as hex, hexToBytes } from '../bytes.mjs';
 import { planCharter, planSchedule, planLane, planAdvance, advanceChecks } from '../g16/g16-lib.mjs';
+import { parseChipBinding, planRegisterChip, planKesRate, chipMatches } from '../g16/post-g16-lib.mjs';
 
 /** @typedef {{ rec: any, inputs: any, g16: any, ledger: (build: string, addr: string) => Promise<any>, module: (build: string) => Promise<any> }} Ctx */
 
@@ -28,6 +31,10 @@ const sameHash = (/** @type {Uint8Array} */ h, /** @type {any} */ p) => {
 const needG16 = (/** @type {Ctx} */ c) => { if (!c.g16) throw new Error('--g16 <params.json> is required for this action'); return c.g16; };
 const done = (/** @type {any} */ plan, /** @type {string} */ what) => { if (plan.done) throw new Error(`REFUSED: ${what}: ${plan.done}`); return plan; };
 const TR = { key: 'tr', build: 'tariff-registry-v1', consumed: '_consumedFederationApprovals' };
+const EBT = { key: 'ebt', build: 'ebt-v8', consumed: '_consumedCouncilActions' };
+/** The chip binding from the pending file's fields (hex). */
+const bindingOf = (/** @type {any} */ p) => parseChipBinding({ chipPubkeyHex: p.chipPubkey, hwIdHex: p.hwId, meterKeyHashHex: p.meterKeyHash,
+  producerKeyHex: p.producerKey, producerAddrHex: p.producerAddr, classPathHex: p.classPath });
 
 export const ACTIONS = {
   'ld-bind': {
@@ -159,6 +166,67 @@ export const ACTIONS = {
     },
     async verify(/** @type {Ctx} */ c, /** @type {any} */ p) {
       return advanceChecks(await c.ledger('tariff-registry-v1', p.tr), needG16(c), BigInt(p.newEpoch));
+    },
+  },
+
+  'ebt-chip': {
+    label: 'register a HAT chip in the EBT, bound to the G16 schedule and class (registerChip; --chip <file>)',
+    target: EBT,
+    needs: ['council', 'tr', 'ebt'],
+    async prepare(/** @type {Ctx} */ c, /** @type {bigint} */ t, /** @type {{ chip?: any }} */ o = {}) {
+      const g = needG16(c);
+      if (!o.chip) throw new Error('--chip <chip.json> is required ({ chipPubkeyHex, hwIdHex, meterKeyHashHex, producerKeyHex, producerAddrHex, classPathHex? })');
+      const b = parseChipBinding(o.chip);
+      const ebtP = (await c.module('ebt-v8')).pureCircuits;
+      const plan = done(planRegisterChip(ebtP, hexToBytes(c.rec.ebt), await c.ledger('ebt-v8', c.rec.ebt), await c.ledger('tariff-registry-v1', c.rec.tr), g, b, t), 'chip');
+      return { actionHash: plan.actionHash,
+        fields: { chipPubkey: hex(b.chipPubkey), hwId: hex(b.hwId), meterKeyHash: hex(b.meterKeyHash), producerKey: hex(b.producerKey), producerAddr: hex(b.producerAddr),
+          scheduleId: hex(plan.scheduleId), classPath: hex(plan.classPath) },
+        describe: `EBT ${c.rec.ebt}: register chip ${hex(b.chipPubkey)} (hw ${hex(b.hwId).slice(0, 24)}…), producer ${hex(b.producerKey)}, payout ${hex(b.producerAddr)}, `
+          + `bound to schedule ${hex(plan.scheduleId)} and class ${hex(plan.classPath)}` };
+    },
+    async call(/** @type {Ctx} */ c, /** @type {any} */ p) {
+      const ebtP = (await c.module('ebt-v8')).pureCircuits;
+      const plan = done(planRegisterChip(ebtP, hexToBytes(p.ebt), await c.ledger('ebt-v8', p.ebt), await c.ledger('tariff-registry-v1', p.tr), needG16(c), bindingOf(p), BigInt(p.time)), 'chip');
+      sameHash(plan.actionHash, p);
+      if (hex(plan.scheduleId) !== p.scheduleId) throw new Error('REFUSED: the G16 schedule changed since prepare: prepare again');
+      return { build: 'ebt-v8', address: p.ebt, circuit: plan.circuit, args: plan.args };
+    },
+    async verify(/** @type {Ctx} */ c, /** @type {any} */ p) {
+      const L = await c.ledger('ebt-v8', p.ebt);
+      const b = bindingOf(p);
+      const rec = L._chips.member(b.chipPubkey) ? L._chips.lookup(b.chipPubkey) : null;
+      return [
+        [chipMatches(rec, b, hexToBytes(p.scheduleId), hexToBytes(p.classPath)),
+          rec ? `chip ${p.chipPubkey.slice(0, 12)}… active, bound to schedule ${hex(rec.scheduleId).slice(0, 12)}… class ${hex(rec.classPath).slice(0, 12)}…, payout ${hex(rec.producerAddr).slice(0, 12)}…` : 'chip not registered'],
+        [!!rec && String(rec.setAt) === p.time, `chip setAt ${rec?.setAt} (approved at ${p.time})`],
+      ];
+    },
+  },
+
+  'ebt-kes-rate': {
+    label: 'set the KES redemption rate in the EBT (setKesRedemptionRate; --rate <KES per EBT>)',
+    target: EBT,
+    needs: ['council', 'ebt'],
+    async prepare(/** @type {Ctx} */ c, /** @type {bigint} */ t, /** @type {{ rate?: string | number }} */ o = {}) {
+      if (o.rate === undefined || !/^[0-9]+$/.test(String(o.rate))) throw new Error('--rate <KES per EBT> (a positive integer) is required');
+      const rate = BigInt(String(o.rate));
+      const ebtP = (await c.module('ebt-v8')).pureCircuits;
+      const plan = done(planKesRate(ebtP, hexToBytes(c.rec.ebt), await c.ledger('ebt-v8', c.rec.ebt), rate, t), 'kes rate');
+      return { actionHash: plan.actionHash, fields: { rate: String(rate) }, describe: `EBT ${c.rec.ebt}: KES redemption rate ${rate} KES per EBT` };
+    },
+    async call(/** @type {Ctx} */ c, /** @type {any} */ p) {
+      const ebtP = (await c.module('ebt-v8')).pureCircuits;
+      const plan = done(planKesRate(ebtP, hexToBytes(p.ebt), await c.ledger('ebt-v8', p.ebt), BigInt(p.rate), BigInt(p.time)), 'kes rate');
+      sameHash(plan.actionHash, p);
+      return { build: 'ebt-v8', address: p.ebt, circuit: plan.circuit, args: plan.args };
+    },
+    async verify(/** @type {Ctx} */ c, /** @type {any} */ p) {
+      const L = await c.ledger('ebt-v8', p.ebt);
+      return [
+        [String(L._kesRedemptionRate) === p.rate, `EBT _kesRedemptionRate = ${L._kesRedemptionRate} (approved: ${p.rate})`],
+        [String(L._kesRateSetAt) === p.time, `EBT _kesRateSetAt = ${L._kesRateSetAt} (approved at ${p.time})`],
+      ];
     },
   },
 };

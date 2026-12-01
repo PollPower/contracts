@@ -66,14 +66,18 @@ K5 swap), before the first settle or redemption:
       `registerChip(..., scheduleId, classPath, currentTime)`, approved as
       `councilChipHash(self, 1, chipPubkey, hwId, meterKeyHash, producerKey,
       producerAddr, scheduleId, classPath, currentTime)`. Settle takes the
-      tariff from this binding only.
+      tariff from this binding only. Tools (2026-12-01): first
+      `g16-step attest-producer --producer <file>` (owner) for each producer,
+      then `council-approve --action ebt-chip --chip <file>` for each chip
+      (`docs/runbooks/g16-setup.md`).
 - [ ] **Mirror the class with its rate** (`mirrorClassStatutoryTotal`, which
       now also stores `_classRateMirror`) and every live lane, after the
       registry's lanes and retunes are in.
 - [ ] **Set the KES redemption rate via the council**
       (`setKesRedemptionRate(rate, currentTime)`, approved as
       `councilKesRateHash(self, rate, currentTime)`). KES redemptions fail
-      `KES_RATE_NOT_SET` until then.
+      `KES_RATE_NOT_SET` until then. Tool: `council-approve --action
+      ebt-kes-rate --rate <n>`.
 
 ## Redeploy day: the ceremony
 
