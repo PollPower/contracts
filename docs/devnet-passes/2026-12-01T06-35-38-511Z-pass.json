@@ -1,0 +1,297 @@
+{
+  "startedAt": "2026-12-01T06:35:38.511Z",
+  "gitCommit": "cb9171d44141682b23b238ad8afa33322fa64bc7",
+  "gitClean": true,
+  "manifest": {
+    "builds": {
+      "multisig-v8": "691c313dcced96ef79981dbd1a60f63bdb100120810acf8234af73264d05a1aa",
+      "tariff-registry-v1": "072dbc661c75f29342089750803777719808b9b83c98d8f9f21cf34e685fde43",
+      "tariff-registry-v1-ceremony": "cab2a30af6e79b43fc9320b91ab710f99699a679a4ddb689f245af0e2e68b6a9",
+      "ebt-v8": "f33e798038f402b5bbf8775a199c941df03e67fe2dfbedd202eb1e4579e15396",
+      "ebt-v8-ceremony": "5d8f567ddeb4cae6a0e4d80de24f7b6846e264362860c4a4e6df1977d4f4fcf8",
+      "living-dividend-v3": "6115257c515b88664fb32245db56858ea824e70d37b2b6b5d69e49d3de279959"
+    },
+    "deployCode": {
+      "tooling/deploy/deploy-suite.mjs": "7360b9d2d0860d438378d9f154938e4fdbc988045093e3abb8501d949bff3d56",
+      "tooling/deploy/network.mjs": "cd47b382a82a513a2035c40385752a311aef765ac15b222387bfa9070d095fd4",
+      "tooling/deploy/finalize.mjs": "dce85202097ee40c50f40cdd383e0c87c92eef7d87e95bdba8fa36cd246738de",
+      "tooling/council/council-keys-guard.mjs": "b45e89d0ca9f4e0c9d384f22c28ebccf43910282af7499381210247f313af509",
+      "tooling/midnight-providers.mjs": "eac9fe7593db2120e8d8db28a7fe5b020d608cd6b423a5f7750ced2a13b3e7b6",
+      "tooling/proving/serial-proof-provider.mjs": "5d71d659446894884eecc09b606ddda7f18a15bc447990477b1552d7a5e0e229"
+    }
+  },
+  "proofServerResetPerProof": true,
+  "network": "undeployed",
+  "proofServerRestartedAt": "2026-12-01T06:35:37.758Z",
+  "stages": [
+    {
+      "stage": "council",
+      "ok": true,
+      "seconds": 84
+    },
+    {
+      "stage": "tariff",
+      "ok": true,
+      "seconds": 1187
+    },
+    {
+      "stage": "ebt",
+      "ok": true,
+      "seconds": 768
+    },
+    {
+      "stage": "settle",
+      "ok": true,
+      "seconds": 114
+    },
+    {
+      "stage": "ld",
+      "ok": true,
+      "seconds": 337
+    },
+    {
+      "stage": "settle",
+      "ok": true,
+      "seconds": 114
+    },
+    {
+      "stage": "claim",
+      "ok": true,
+      "seconds": 67
+    },
+    {
+      "stage": "service",
+      "ok": true,
+      "seconds": 366
+    },
+    {
+      "stage": "relay",
+      "ok": true,
+      "seconds": 198
+    },
+    {
+      "stage": "watcher",
+      "ok": true,
+      "seconds": 114
+    },
+    {
+      "stage": "attacks",
+      "ok": true,
+      "seconds": 651
+    },
+    {
+      "stage": "rotation",
+      "ok": true,
+      "seconds": 266
+    },
+    {
+      "stage": "gate",
+      "ok": true,
+      "seconds": 2377
+    }
+  ],
+  "result": "pass",
+  "finishedAt": "2026-12-01T08:26:20.524Z",
+  "gateResults": {
+    "DG-1": "pass",
+    "DG-1b": "pass",
+    "DG-3b": "pass",
+    "DG-4": "pass",
+    "DG-3": "pass",
+    "DG-8": "pass",
+    "DG-1c": "pass"
+  },
+  "gate": {
+    "DG-1": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "the caller holds no EBT",
+          "ok": true,
+          "detail": "wallet EBT 0",
+          "at": "2026-12-01T07:48:56.017Z"
+        },
+        {
+          "label": "redeem with no EBT supplied is refused: the transaction does not balance (no EBT for its input)",
+          "ok": true,
+          "detail": "wallet refused to balance: insufficient funds of EBT (ee6a9ef734f36ba9...), amount -1000",
+          "at": "2026-12-01T07:49:02.562Z"
+        },
+        {
+          "label": "no ledger change (_totalSupply, _totalRedeemed, redemption count)",
+          "ok": true,
+          "detail": "supply 36345 -> 36345, redeemed 0 -> 0",
+          "at": "2026-12-01T07:49:12.600Z"
+        }
+      ]
+    },
+    "DG-1b": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "the caller's wallet holds EBT (token ee6a9ef734f3... from the gate settles)",
+          "ok": true,
+          "detail": "wallet EBT 18500",
+          "at": "2026-12-01T08:22:13.616Z"
+        },
+        {
+          "label": "redeem of exactly 1000 EBT from the caller's wallet lands",
+          "ok": true,
+          "detail": "redemptions 0 -> 1",
+          "at": "2026-12-01T08:22:36.688Z"
+        },
+        {
+          "label": "the caller's EBT balance drops by amount",
+          "ok": true,
+          "detail": "wallet 18500 -> 17500",
+          "at": "2026-12-01T08:22:36.688Z"
+        },
+        {
+          "label": "EBT's own EBT balance rises by amount (locked) and equals _totalRedeemed",
+          "ok": true,
+          "detail": "contract 0 -> 1000, _totalRedeemed 1000",
+          "at": "2026-12-01T08:22:36.689Z"
+        },
+        {
+          "label": "_totalSupply drops by amount",
+          "ok": true,
+          "detail": "supply 66345 -> 65345",
+          "at": "2026-12-01T08:22:36.692Z"
+        },
+        {
+          "label": "after DG-8 too: EBT's own EBT balance equals _totalRedeemed (no circuit sends EBT out)",
+          "ok": true,
+          "detail": "contract 1250, _totalRedeemed 1250",
+          "at": "2026-12-01T08:25:56.936Z"
+        }
+      ]
+    },
+    "DG-3b": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "settle after a retune not yet re-mirrored is refused CLASS_MIRROR_STALE",
+          "ok": true,
+          "detail": "refused CLASS_MIRROR_STALE; supply change 0",
+          "at": "2026-12-01T07:51:01.767Z"
+        },
+        {
+          "label": "after mirrorClassStatutoryTotal for the retune, the next settle lands",
+          "ok": true,
+          "detail": "supply +10000 (want +10000), 1 lane slice(s) paid (want 1)",
+          "at": "2026-12-01T07:55:01.958Z"
+        }
+      ]
+    },
+    "DG-4": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "settle leaving out a live lane (not yet mirrored) is refused LANE_TOTAL_MISMATCH",
+          "ok": true,
+          "detail": "refused LANE_TOTAL_MISMATCH; supply change 0",
+          "at": "2026-12-01T08:03:20.193Z"
+        },
+        {
+          "label": "lane mirrored and class retuned to the new total: settle lands paying both lanes",
+          "ok": true,
+          "detail": "supply +10000 (want +10000), 2 lane slice(s) paid (want 2)",
+          "at": "2026-12-01T08:10:56.588Z"
+        }
+      ]
+    },
+    "DG-3": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "settle with a lane mirror one change behind is refused LANE_MIRROR_STALE",
+          "ok": true,
+          "detail": "refused LANE_MIRROR_STALE; supply change 0",
+          "at": "2026-12-01T08:14:26.461Z"
+        },
+        {
+          "label": "after re-mirroring the change (and the class retune), the next settle lands",
+          "ok": true,
+          "detail": "supply +10000 (want +10000), 1 lane slice(s) paid (want 1)",
+          "at": "2026-12-01T08:22:13.614Z"
+        }
+      ]
+    },
+    "DG-8": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "a KES redemption before the council rate is refused KES_RATE_NOT_SET",
+          "ok": true,
+          "detail": "refused KES_RATE_NOT_SET",
+          "at": "2026-12-01T08:22:36.757Z"
+        },
+        {
+          "label": "redemption 1 of 100 against epoch 1 lands (within its outstanding 250)",
+          "ok": true,
+          "detail": "redeemed +100, epoch total 100, priced at 2 KES/EBT",
+          "at": "2026-12-01T08:25:08.672Z"
+        },
+        {
+          "label": "redemption 2 of 100 against epoch 1 lands (within its outstanding 250)",
+          "ok": true,
+          "detail": "redeemed +100, epoch total 200, priced at 2 KES/EBT",
+          "at": "2026-12-01T08:25:32.758Z"
+        },
+        {
+          "label": "a third 100 against the same epoch is refused ESCROW_OUTSTANDING_EXCEEDED",
+          "ok": true,
+          "detail": "refused ESCROW_OUTSTANDING_EXCEEDED",
+          "at": "2026-12-01T08:25:32.891Z"
+        },
+        {
+          "label": "a float one KES short of outstanding x rate is refused SOLVENCY_GUARD_FAILED",
+          "ok": true,
+          "detail": "refused SOLVENCY_GUARD_FAILED",
+          "at": "2026-12-01T08:25:32.968Z"
+        },
+        {
+          "label": "the next snapshot (new epoch, outstanding 50) redeems again",
+          "ok": true,
+          "detail": "redeemed +50, epoch 2 total 50",
+          "at": "2026-12-01T08:25:56.806Z"
+        },
+        {
+          "label": "the older epoch can no longer be used (ESCROW_ATTESTATION_SUPERSEDED)",
+          "ok": true,
+          "detail": "refused ESCROW_ATTESTATION_SUPERSEDED",
+          "at": "2026-12-01T08:25:56.882Z"
+        }
+      ]
+    },
+    "DG-1c": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "built a proven redeem with its fee (DUST) balanced and no EBT input, and submitted it to the node directly",
+          "ok": true,
+          "detail": "balanced (fee only); submitted; local ledger check: @midnightntwrk/wallet-sdk-capabilities/validation/validationService/WellFormedError {\"_tag\":\"@midnightntwrk/wallet-sdk-capabilities/validation/validationService; wallet held 17250 EBT",
+          "at": "2026-12-01T08:26:05.490Z"
+        },
+        {
+          "label": "the node rejects it as unbalanced (1010 Invalid Transaction, Custom error: 138 BalanceCheckOverspend)",
+          "ok": true,
+          "detail": "node refused: 1010 Invalid Transaction, Custom error: 138 (ledger BalanceCheckOverspend)",
+          "at": "2026-12-01T08:26:05.490Z"
+        },
+        {
+          "label": "no ledger change (_totalSupply, _totalRedeemed, redemption count)",
+          "ok": true,
+          "detail": "supply 65095 -> 65095, redemptions 4 -> 4",
+          "at": "2026-12-01T08:26:20.523Z"
+        }
+      ]
+    }
+  },
+  "addresses": {
+    "council": "7b16b8c0f50a6676cebd5320b8c20398b6b9bd558cfd453ae6d94338620365a3",
+    "tariffRegistry": "6884949c35b83c9b1667e82bd93e008b1e138e12e1f96b7fae1659db85032a00",
+    "ebt": "6e40e8862ea1cb79096e43b12e55c6103b381207c6c0826df4270077e05bc718",
+    "livingDividend": "1be86d485241d1fbad896e7f12c3b1fd1340fb80ecb097f419ffa9ccdc449be3"
+  }
+}
