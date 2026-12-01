@@ -58,6 +58,20 @@ K5 swap), before the first settle or redemption:
       `councilKesRateHash(self, rate, currentTime)`). KES redemptions fail
       `KES_RATE_NOT_SET` until then.
 
+## Redeploy day: the ceremony
+
+- [ ] **A deploy refused for weight: wait and retry, never re-split.** Each
+      deploy transaction takes a large share of one block (most of it
+      `bytesWritten`) and lands only in a block with room for it. If the node
+      refuses it for weight or it is not included, wait and resubmit the same
+      step (`preprod-ceremony.mjs --step <name>` resumes from the run record)
+      until a quieter block takes it. Never change on the day which keys go in
+      the deploy and which are inserted after: that split is what the devnet
+      pass and the dry run proved, and the ceremony refuses builds or deploy
+      code that differ from the qualifying pass. Measure each landed deploy
+      afterwards with `tooling/deploy/block-weight.mjs --record
+      build/preprod/ceremony-record.json`.
+
 ## Redeploy day: public updates
 
 Do these after the new suite is deployed, finalized and verified read-only.
