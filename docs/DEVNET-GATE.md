@@ -31,7 +31,7 @@ uses the devnet attestor key, not the attestor service.
 | DG-3 | **settle with a lane mirror one change behind** | Refused `LANE_MIRROR_STALE`; after re-mirroring the change (and a class retune if the lane total moved), the next settle lands. | End-to-end path with real proofs and the registry's live `_laneLastSeq`. |
 | DG-4 | **settle leaving out a live lane** | Refused `LANE_TOTAL_MISMATCH`. | As DG-3. |
 | DG-5 | **Stamps fixed before proving** (retuneClass, redeem, manualReissue `executedAt`) on a busy host | Each lands when included within `TIME_SKEW` (3600 s) of its stamp. | Real proving time (5 to 15+ min). |
-| DG-6 | **Ceremony deploys and finalize** | Each deploy fits one transaction under the 60% single-tx ceiling, measured on the LANDED transactions (`tooling/deploy/block-weight.mjs`; see "DG-6 measurements" below): the ceremony TariffRegistry deploy includes `settleView` (50.4%); `checkFinalized` passes for all four contracts against the deployed builds. **Passed 2026-12-01** (ceremony dry run, `preprod-ceremony.mjs --devnet-dry-run`, builds of `cb9171d`). | Deploy weight is only real on chain. |
+| DG-6 | **Ceremony deploys and finalize** | Each deploy fits one transaction under the 60% single-tx ceiling, measured on the LANDED transactions (`tooling/deploy/block-weight.mjs`; see "DG-6 measurements" below): the ceremony TariffRegistry deploy includes `settleView` (50.4%); `checkFinalized` passes for all four contracts against the deployed builds. **Passed 2026-12-01** (ceremony dry run, `preprod-ceremony.mjs --devnet-dry-run`, builds of `cb9171d`); **passed again 2026-12-01** after the ultrareview fixes (builds of `d765ee6`, fresh chain; record `docs/devnet-passes/2026-12-01-ceremony-dry-run.*`). | Deploy weight is only real on chain. |
 | DG-3b | **settle after a retune not yet re-mirrored** | Refused `CLASS_MIRROR_STALE`; after `mirrorClassStatutoryTotal` for the retune, the next settle lands. | `settleView`'s `classSeq` read live, with real proofs. |
 | DG-7 | **Council KES rate, then a KES redemption** | Before `setKesRedemptionRate`: `KES_RATE_NOT_SET`. After a 2-of-3 approval and the call: the redemption is priced at the rate (`RedemptionEntry.kesRate`). | Council approvals and the escrow attestation from the real services. |
 | DG-8 | **KES redemptions against escrow attestation snapshots** | With the real attestor's snapshot (float, outstanding EBT): redemptions land while the running total (`_escrowRedeemedTotal`, one across epochs) stays within the attested outstanding, then `ESCROW_OUTSTANDING_EXCEEDED`. The float covers outstanding x rate. A new snapshot within `TIME_SKEW` of the last redemption carries the total forward (refused past outstanding minus the carried total, lands up to it). The older epoch is then `ESCROW_ATTESTATION_SUPERSEDED`. The clean restart (snapshot at least `TIME_SKEW` after the last redemption stamp) needs an hour of block time with no KES redemption, so it runs on the harness only (DGS-3). | The attestor service's outstanding figure must count every unredeemed EBT. |
@@ -53,20 +53,27 @@ single transaction.
 
 Verifier-key inserts and the lock update: 3.4% to 5.3% each, the same on both.
 
-**Re-measured offline after the ultrareview 2026-12-01 fixes (to be confirmed on
-the next devnet pass).** EBT gains `_lastReissueApprovedAt`, `_escrowRedeemedTotal`
-and `_escrowLastRedeemAt` and drops `_escrowRedeemedByEpoch`. The initial state
-grows from 1,348 to 1,358 B. Priced with the constructor-initialized state
-(the estimator alone uses an empty one), the EBT ceremony deploy goes from
-42.3% to 43.3% of block `bytesWritten`. The 42.3% matches the landed 42.8%
-within 0.5 pts, so expect about 43.8% landed, 16 pts below 60%.
+**After the ultrareview 2026-12-01 fixes (builds of `d765ee6`; dry run on a
+fresh chain, landed, `block-weight.mjs`; record
+`docs/devnet-passes/2026-12-01-ceremony-dry-run.block-weight.json`).** EBT gains
+`_lastReissueApprovedAt`, `_escrowRedeemedTotal` and `_escrowLastRedeemAt` and
+drops `_escrowRedeemedByEpoch`; its initial state grows from 1,348 to 1,358 B.
 
-- **Keys:** the 7 ceremony verifier keys and the `redeem` / `manualReissue`
-  keys are still 2,313 B each, so each insert stays at 4.9%. The new ceremony
-  keys are byte-identical to the full build's.
-- **TariffRegistry:** unchanged. Its source did not change, and the rebuilt
-  ceremony keys are byte-identical to the full build and to the keys
-  measured above.
+| Deploy tx | Landed | Margin to 60% | Change |
+|---|---|---|---|
+| Council (Multisig v8) | 23,171 B, 50.1% | 9.9 pts | none |
+| TariffRegistry v1 (ceremony) | 22,418 B, 50.4% | 9.6 pts | none (source unchanged) |
+| EBT v8 (ceremony) | 19,400 B, 43.7% | 16.3 pts | +0.9 pts (+10 B of state) |
+| Living Dividend v3 | 23,154 B, 47.4% | 12.6 pts | none |
+
+- **Inserts:** verifier-key inserts and the lock update are 3.4% to 5.3% each,
+  as before.
+- **Prediction held:** offline, pricing the constructor-initialized state
+  (`measure-deploy-cost-l9` alone uses an empty one), I predicted the EBT
+  ceremony deploy at about 43.8%: 43.3% offline, plus the 0.5 pts by which
+  that method read under the previous landed 42.8%. It landed at 43.7%.
+- **Keys:** the ceremony keys of both EBT and TariffRegistry are byte-identical
+  to their full builds.
 
 - **Accepted (Garrett, 2026-12-01):** the TariffRegistry deploy at 50.4%,
   `settleView` kept in the deploy. Precedent: the Council deploy landed on

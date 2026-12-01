@@ -143,6 +143,11 @@ What the fields must mean, and what redeem checks:
   - When the headroom runs out, sign a snapshot with an epoch an hour past the
     last redemption stamp. Steady KES traffic with less than an hour between
     redemptions never restarts the total.
+  - **Take snapshots during quiet periods.** Sign a new snapshot when no KES
+    redemption has been stamped for at least an hour (for example, overnight
+    in Kenya), so it restarts the total. A snapshot taken during traffic only
+    carries the total forward. A signed redemption counter replaces this rule
+    before mainnet (`docs/STATUS.md`, pre-mainnet list).
 - **Epoch requirements:**
   - `attestationEpoch` must be at or after the newest epoch already used
     (`ESCROW_ATTESTATION_SUPERSEDED`), so epochs only move forward.

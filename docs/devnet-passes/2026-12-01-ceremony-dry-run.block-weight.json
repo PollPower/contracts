@@ -1,0 +1,620 @@
+{
+  "network": "undeployed",
+  "measuredAt": "2026-12-01T12:54:16.414Z",
+  "contracts": {
+    "council": "9d305f8c241b83c8105ef7cdbaba75a0cf058f8c190d1994bc4832c3fc2252d0",
+    "tr": "6e0022801e87593d7fb8130893bbdceb4e4f97af21d543a3896066f85089af56",
+    "ebt": "c42848343b48b1809b26be113bf0d7e52110945db6fcdf921c65bd517268f036",
+    "ld": "d1c8f36a383c6da911107d3a2927ce6d91e0a669c88b80d242803bba634dd94e"
+  },
+  "rows": [
+    {
+      "contract": "council",
+      "height": 7,
+      "action": "Deploy",
+      "hash": "130ab82347cbe22e596c0e970764affd1db30b6eb5c4355e6a2aac1cdc945a95",
+      "bytes": 23171,
+      "byteLimit": 1048576,
+      "bytesPct": 2.209758758544922,
+      "maxDim": "bytesWritten",
+      "maxPct": 50.114000000000004,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.0018275000000000001,
+        "computeTime": 0.002722527288,
+        "blockUsage": 0.023103,
+        "bytesWritten": 0.50114,
+        "bytesChurned": 0.00030864000000000005
+      }
+    },
+    {
+      "contract": "council",
+      "height": 10,
+      "action": "Update",
+      "hash": "056b23f8984020686be4bf5bfd01e14e7840f787a6ce1fd949bd284f4cbb2b08",
+      "bytes": 3597,
+      "byteLimit": 1048576,
+      "bytesPct": 0.3430366516113281,
+      "maxDim": "bytesWritten",
+      "maxPct": 0.646,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.003529,
+        "bytesWritten": 0.0064600000000000005,
+        "bytesChurned": 0.00034208000000000003
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 14,
+      "action": "Deploy",
+      "hash": "7ecc428cbc80a11b341c160d600f9a2198acc41e81b2623073bbabc03a82a22d",
+      "bytes": 22418,
+      "byteLimit": 1048576,
+      "bytesPct": 2.1379470825195312,
+      "maxDim": "bytesWritten",
+      "maxPct": 50.444,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.0018275000000000001,
+        "computeTime": 0.002722527288,
+        "blockUsage": 0.02235,
+        "bytesWritten": 0.50444,
+        "bytesChurned": 0.00030864000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 17,
+      "action": "Update",
+      "hash": "ae9dad764dc4b95a14c42fd05a49b93a6fdcca9b80becfefdf5b9c87a31e7544",
+      "bytes": 5705,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5440711975097656,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.922,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005637,
+        "bytesWritten": 0.04922,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 20,
+      "action": "Update",
+      "hash": "b0713899d2af98e2c23e5e618eae0e48c3329874fddb216d6b0681a3bbf1c887",
+      "bytes": 4940,
+      "byteLimit": 1048576,
+      "bytesPct": 0.4711151123046875,
+      "maxDim": "bytesWritten",
+      "maxPct": 3.3939999999999997,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.004872,
+        "bytesWritten": 0.03394,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 23,
+      "action": "Update",
+      "hash": "b76d9fb7e78cfc41321fd4e49ee67979dc74ca946e735ccc559c3b6acc32f344",
+      "bytes": 5707,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5442619323730469,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.926,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005639,
+        "bytesWritten": 0.04926,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 26,
+      "action": "Update",
+      "hash": "6ccf05962b8b0a2d381d7401d33570f1679d0c5b8a70de679a5c402512b31d96",
+      "bytes": 5703,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5438804626464844,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.92,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005635,
+        "bytesWritten": 0.0492,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 29,
+      "action": "Update",
+      "hash": "f8ff74938d8e69e4ddb1097216e317addbd9d22b66706e0ccf75fcc9226dd50f",
+      "bytes": 5705,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5440711975097656,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.922,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005637,
+        "bytesWritten": 0.04922,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 32,
+      "action": "Update",
+      "hash": "78ae2a099d2c5e1cc7ad3d709ddf8c15b2187453621ae8fa019d09994f5b6480",
+      "bytes": 5704,
+      "byteLimit": 1048576,
+      "bytesPct": 0.543975830078125,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.92,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005636,
+        "bytesWritten": 0.0492,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 35,
+      "action": "Update",
+      "hash": "9a7cb1c28485ce34efe8685ca24b727af66d1a4d2e1f28582adbd60eeeeeca4d",
+      "bytes": 5702,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5437850952148438,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.918,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005634,
+        "bytesWritten": 0.04918,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 38,
+      "action": "Update",
+      "hash": "b3a96550e5ca950b69fcaaed03825467fc5f9ac7246c4adb1932c2141fcdb9c3",
+      "bytes": 5707,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5442619323730469,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.926,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005639,
+        "bytesWritten": 0.04926,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 41,
+      "action": "Update",
+      "hash": "7d50a9c5c944f3504715aa4fe02bfbabbe179d571d98a5d53766be1af07f66e3",
+      "bytes": 5896,
+      "byteLimit": 1048576,
+      "bytesPct": 0.562286376953125,
+      "maxDim": "bytesWritten",
+      "maxPct": 5.303999999999999,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005828,
+        "bytesWritten": 0.05304,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 44,
+      "action": "Update",
+      "hash": "28c8a4c764e1518148a2e17c27c6a4a6d09550d67fe41080f38b561ee05e1e38",
+      "bytes": 5711,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5446434020996094,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.934,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.0056430000000000004,
+        "bytesWritten": 0.04934,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "tr",
+      "height": 47,
+      "action": "Update",
+      "hash": "addee34afa117020be3d400a8a21ac056fab20e302aede2f07386cedc3f59ea8",
+      "bytes": 5917,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5642890930175781,
+      "maxDim": "bytesWritten",
+      "maxPct": 5.312,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005849,
+        "bytesWritten": 0.05312,
+        "bytesChurned": 0.00037344
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 51,
+      "action": "Deploy",
+      "hash": "b741f705e42d467a18932a48d7ee931e20ce86b817ff8a6cfd8f4569c7b0399d",
+      "bytes": 19400,
+      "byteLimit": 1048576,
+      "bytesPct": 1.850128173828125,
+      "maxDim": "bytesWritten",
+      "maxPct": 43.716,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.0018275000000000001,
+        "computeTime": 0.002722527288,
+        "blockUsage": 0.019332,
+        "bytesWritten": 0.43716,
+        "bytesChurned": 0.00030864000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 54,
+      "action": "Update",
+      "hash": "475e40fdc7e3f8ffc365edd467ecdaf2a340df191b277de7f76287de572e5101",
+      "bytes": 5895,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5621910095214844,
+      "maxDim": "bytesWritten",
+      "maxPct": 5.302,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005827,
+        "bytesWritten": 0.05302,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 57,
+      "action": "Update",
+      "hash": "87175efc96998a860e850043c1e64d57085cba6b07bce022edc6505ef7c7d84b",
+      "bytes": 4940,
+      "byteLimit": 1048576,
+      "bytesPct": 0.4711151123046875,
+      "maxDim": "bytesWritten",
+      "maxPct": 3.392,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.004872,
+        "bytesWritten": 0.03392,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 60,
+      "action": "Update",
+      "hash": "6ef7e185224bd8ead9a4372e123c1efc3bb5e23f7bc16a3cc71ba1ef33d8d94f",
+      "bytes": 5898,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5624771118164062,
+      "maxDim": "bytesWritten",
+      "maxPct": 5.3100000000000005,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.00583,
+        "bytesWritten": 0.0531,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 63,
+      "action": "Update",
+      "hash": "e312192c88b260d84f0169acd02ecd8b4bf5ce5e55500a9c7a53a6c31ea7455e",
+      "bytes": 5896,
+      "byteLimit": 1048576,
+      "bytesPct": 0.562286376953125,
+      "maxDim": "bytesWritten",
+      "maxPct": 5.303999999999999,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005828,
+        "bytesWritten": 0.05304,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 66,
+      "action": "Update",
+      "hash": "1d249a831545cb383f7c7fb0447f9af5bc890a450ac94e65da53859104d73409",
+      "bytes": 4952,
+      "byteLimit": 1048576,
+      "bytesPct": 0.472259521484375,
+      "maxDim": "bytesWritten",
+      "maxPct": 3.4160000000000004,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.004884,
+        "bytesWritten": 0.03416,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 69,
+      "action": "Update",
+      "hash": "176ef20b236616d6291849bd9cfbd7a086e3e3132b97d6683404e4bcec2aa49a",
+      "bytes": 5711,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5446434020996094,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.934,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.0056430000000000004,
+        "bytesWritten": 0.04934,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 72,
+      "action": "Update",
+      "hash": "10b5504b163340f69cc88719531669974eb0aa23b1a92c190e154a68ab91df0b",
+      "bytes": 5898,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5624771118164062,
+      "maxDim": "bytesWritten",
+      "maxPct": 5.308,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.00583,
+        "bytesWritten": 0.05308,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 75,
+      "action": "Update",
+      "hash": "7c03ba1af4906fb8ed2352c6c5fcc6edf9c1818bd8d3c7c1bc8bb4b2ba511559",
+      "bytes": 5705,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5440711975097656,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.922,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005637,
+        "bytesWritten": 0.04922,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 78,
+      "action": "Update",
+      "hash": "0a3505f65362fb9ad7562763e07ce6c1c690c2616e025f47599d38b4030de767",
+      "bytes": 5709,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5444526672363281,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.93,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005641,
+        "bytesWritten": 0.0493,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 81,
+      "action": "Update",
+      "hash": "8fe48a6103c60ecdb01c049be2b778012717557daa146a5b7ec68e9f805db8c6",
+      "bytes": 5891,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5618095397949219,
+      "maxDim": "bytesWritten",
+      "maxPct": 5.2940000000000005,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005823,
+        "bytesWritten": 0.05294,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 84,
+      "action": "Update",
+      "hash": "d2b36d457cd620e79418887ff865aab812e143563c435ffc1be10de333c2d3a2",
+      "bytes": 5705,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5440711975097656,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.922,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005637,
+        "bytesWritten": 0.04922,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 87,
+      "action": "Update",
+      "hash": "f54adb44e57ff9274fbc5887d52fcfe9558ee80834824ce19beeb54c1e33d574",
+      "bytes": 5711,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5446434020996094,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.934,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.0056430000000000004,
+        "bytesWritten": 0.04934,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 90,
+      "action": "Update",
+      "hash": "2cecc1856ea9c9a66138939070315df5fbc78174e430de965cecc7c1b9ed6fb1",
+      "bytes": 5703,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5438804626464844,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.918,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005635,
+        "bytesWritten": 0.04918,
+        "bytesChurned": 0.00036256000000000005
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 93,
+      "action": "Update",
+      "hash": "2057c86dddd01c0b8be5c755c72985d631617a0bb3ba3dd3e1828f82715bbabd",
+      "bytes": 5733,
+      "byteLimit": 1048576,
+      "bytesPct": 0.5467414855957031,
+      "maxDim": "bytesWritten",
+      "maxPct": 4.944,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.005665,
+        "bytesWritten": 0.04944,
+        "bytesChurned": 0.00037344
+      }
+    },
+    {
+      "contract": "ebt",
+      "height": 100,
+      "action": "Call",
+      "hash": "e06fc16a57c6135f7a8b72b1a7b0eedc7e2d9fd4045e19a588c68c77334cd2e6",
+      "bytes": 7513,
+      "byteLimit": 1048576,
+      "bytesPct": 0.7164955139160156,
+      "maxDim": "blockUsage",
+      "maxPct": 0.7445,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.0025415,
+        "computeTime": 0.0045995592515,
+        "blockUsage": 0.007445,
+        "bytesWritten": 0.0064,
+        "bytesChurned": 0.00032016000000000005
+      }
+    },
+    {
+      "contract": "ld",
+      "height": 104,
+      "action": "Deploy",
+      "hash": "a7fe3e528989e5a355b5692c12d801f20a40316eecf148cc0a793c67c4bb30f1",
+      "bytes": 23154,
+      "byteLimit": 1048576,
+      "bytesPct": 2.2081375122070312,
+      "maxDim": "bytesWritten",
+      "maxPct": 47.428,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.0018275000000000001,
+        "computeTime": 0.002722527288,
+        "blockUsage": 0.023086,
+        "bytesWritten": 0.47428,
+        "bytesChurned": 0.00030864000000000005
+      }
+    },
+    {
+      "contract": "ld",
+      "height": 107,
+      "action": "Update",
+      "hash": "91156fdfce1be55dd10bf46d7704542b6028318625f25c37feebcfff566f4df3",
+      "bytes": 3596,
+      "byteLimit": 1048576,
+      "bytesPct": 0.3429412841796875,
+      "maxDim": "bytesWritten",
+      "maxPct": 0.646,
+      "overLimit": false,
+      "normalized": {
+        "readTime": 0.001955,
+        "computeTime": 0.002862190352,
+        "blockUsage": 0.003528,
+        "bytesWritten": 0.0064600000000000005,
+        "bytesChurned": 0.00034208000000000003
+      }
+    }
+  ]
+}
