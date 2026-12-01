@@ -28,28 +28,53 @@ currentTime
 - It returns `{ status, attempts, txHash, amount, split }`, where `split` is
   `{ producer, ops, ld, dao, lanes[4] }` as decimal strings.
 
-**Settle errors, retry-later.** Back off and retry. Don't mark the session
-failed, and don't re-countersign it.
+<!-- BEGIN GENERATED settle-errors (tooling/docs/error-lists.mjs; do not edit by hand) -->
+**Settle errors, retry-later.** Back off and retry; do not mark the request failed.
 
-| Error | Meaning |
-|---|---|
-| `LANE_MIRROR_STALE` | A lane changed in the registry and hasn't been re-mirrored yet. |
-| `CLASS_MIRROR_STALE` | The class was retuned and the retune hasn't been re-mirrored. |
-| `LANE_TOTAL_MISMATCH` | Lanes went live or retired, and the class hasn't been retuned or mirrored. |
-| `SCHEDULE_NOT_LIVE` | The registry epoch hasn't reached the schedule yet. |
-| `REGISTRY_AHEAD_OF_MIRROR`, `CLASS_MIRROR_BEHIND`, `LANE_MIRROR_BEHIND` | Refused by the adapter before proving, for the same causes. |
+| Error | Raised by | Meaning |
+|---|---|---|
+| `timestamp cannot be in the future` | EBT settle | currentTime is ahead of block time; retry with a fresh time (the adapter uses now minus 120 s). |
+| `SCHEDULE_NOT_LIVE` | EBT settle; settle-plan (before proving) | The registry epoch has not reached the schedule (or it was retired). |
+| `CLASS_MIRROR_STALE` | EBT settle; settle-plan (before proving) | The class was retuned and the retune is not mirrored yet. |
+| `LANE_MIRROR_STALE` | EBT settle; settle-plan (before proving) | A lane changed in the registry and is not re-mirrored yet. |
+| `LANE_TOTAL_MISMATCH` | EBT settle; settle-plan (before proving) | Lanes went live or retired and the class is not retuned or mirrored yet. |
+| `CLASS_MIRROR_BEHIND` | settle-plan (before proving) | EBT's class split or rate differs from the registry's (re-mirror). |
+| `LANE_MIRROR_BEHIND` | settle-plan (before proving) | A lane in EBT differs from the registry (re-mirror). |
+| `REGISTRY_AHEAD_OF_MIRROR` | settle-plan (before proving) | EBT has synced fewer registry entries than the registry has (sync, re-mirror). |
 
-**Settle errors, configuration.** Stop and alert. A retry won't help.
+**Settle errors, other.** Configuration or invalid input: stop and alert; a retry will not help.
 
-| Error | Meaning |
-|---|---|
-| `CLASS_NOT_LIVE` | The chip is bound to a class or schedule that EBT doesn't have. |
-| `CHIP_NOT_REGISTERED`, `CHIP_REVOKED`, `CHIP_BINDING_MISMATCH` | The chip isn't registered, is revoked, or its fields don't match its council binding. |
-| `SPLIT_OFF_CLASS`, `LANE_SUM_MISMATCH` | The submitted split doesn't match the class. These shouldn't occur when the plan is used. |
+| Error | Raised by | Meaning |
+|---|---|---|
+| `Amount must be positive` | EBT settle | amount is 0. |
+| `Session already settled` | EBT settle | This session landed already; treat as done, not as a failure. |
+| `AMOUNT_NOT_CHIP_METERED` | EBT settle | amount is not floor(chipSessionUwh / 1000). |
+| `Bad HAT signature` | EBT settle | The meter-authority countersignature does not verify (wrong key since a K5 swap, or altered fields). |
+| `PRODUCER_NOT_ATTESTED` | EBT settle | The producer (and meter) has no owner attestation. |
+| `OPERATOR_DEFEDERATED` | EBT settle | The producer attestation was revoked. |
+| `CHIP_NOT_REGISTERED` | EBT settle; settle-plan (before proving) | The chip has no council registration. |
+| `CHIP_REVOKED` | EBT settle | The chip was revoked by the council. |
+| `CHIP_BINDING_MISMATCH` | EBT settle | The chip's fields differ from its council binding (hwId, meter, producer, payout). |
+| `CHIP_NONCE_REPLAYED` | EBT settle | This chip nonce was used; a new reading needs a new nonce. |
+| `CLASS_NOT_LIVE` | EBT settle; settle-plan (before proving) | EBT has no class mirror for the chip's schedule and class. |
+| `SPLIT_OFF_CLASS` | EBT settle | The submitted ld/ops/dao bps differ from the class; should not occur with the plan. |
+| `FIAT_VALUE_OUT_OF_BAND` | EBT settle | The coin's fiatValueAtMint is outside the CAL-2 band. |
+| `LANE_DUP_KEY` | EBT settle | The same lane appears in two slots. |
+| `LANE_RETIRED_AT_EPOCH` | EBT settle | A submitted lane is retired at this epoch (re-plan from the mirrors). |
+| `LANE_NOT_EFFECTIVE` | EBT settle | A submitted lane is not live yet at this epoch (re-plan from the mirrors). |
+| `LANE_REMIT_ADDR_ZERO_ON_CHAIN` | EBT settle | An on-chain-remit lane has a zero remit address. |
+| `SCHEDULE_LANE_OVERFLOW` | EBT settle; settle-plan (before proving) | More than 4 live lanes on the schedule (settle has 4 slots). |
+| `LANE_SUM_MISMATCH` | EBT settle; settle-plan (before proving) | The lanes submitted do not add up to the class's statutory share. |
+| `WHOLE_CLASS_SUM_MISMATCH` | EBT settle | The submitted bps do not add up to 10000. |
+| `SLICE_OFF_POLICY` | EBT settle | A submitted amount is not its bps share of the total; should not occur with the plan. |
+| `lane amount on empty slot` | EBT settle | An unused lane slot carries an amount. |
+| `slice sum mismatch` | EBT settle | The submitted amounts do not add up to amount. |
+<!-- END GENERATED settle-errors -->
 
-**Timestamps:** `currentTime` must not be in the future, and must be newer
-than block time minus 3600 s (`STALE_TIMESTAMP`, retry with a fresh time).
-The adapter defaults to now minus 120 s.
+**Timestamps:** settle only refuses a `currentTime` ahead of block time
+(`timestamp cannot be in the future`); it has no staleness check (no
+`STALE_TIMESTAMP`, unlike redeem and retuneClass). The adapter defaults to
+now minus 120 s.
 
 ## Admin app (council approvals, chips, registry operations)
 
@@ -172,12 +197,29 @@ What the fields must mean, and what redeem checks:
 
 ## Redemption errors
 
-- **Retry-later** (fetch a new attestation, then retry):
-  `ESCROW_ATTESTATION_STALE`, `ESCROW_ATTESTATION_SUPERSEDED`,
-  `ESCROW_OUTSTANDING_EXCEEDED`, `STALE_TIMESTAMP`.
-- **Configuration:** `KES_RATE_NOT_SET`, `ESCROW_ATTESTATION_SIG_INVALID`
-  (wrong attestor key), `SOLVENCY_GUARD_FAILED` (the float doesn't cover
-  outstanding at the rate; escalate, don't retry).
+<!-- BEGIN GENERATED redeem-errors (tooling/docs/error-lists.mjs; do not edit by hand) -->
+**Redemption errors, retry-later.** Back off and retry; do not mark the request failed.
+
+| Error | Raised by | Meaning |
+|---|---|---|
+| `timestamp cannot be in the future` | EBT redeem | currentTime is ahead of block time; retry with a fresh time (the adapter uses now minus 120 s). |
+| `STALE_TIMESTAMP` | EBT redeem | currentTime is older than block time minus 3600 s; retry with a fresh time. |
+| `ESCROW_ATTESTATION_SUPERSEDED` | EBT redeem | A newer attestation epoch was used; fetch the latest attestation. |
+| `ESCROW_ATTESTATION_FUTURE` | EBT redeem | The attestation epoch is ahead of block time; retry shortly. |
+| `ESCROW_ATTESTATION_STALE` | EBT redeem | The attestation is 3600 s old or more; fetch a new one. |
+| `ESCROW_OUTSTANDING_EXCEEDED` | EBT redeem | Redemptions since the last clean snapshot would exceed its outstanding; wait for a new snapshot. |
+
+**Redemption errors, other.** Configuration or invalid input: stop and alert; a retry will not help.
+
+| Error | Raised by | Meaning |
+|---|---|---|
+| `Must redeem > 0` | EBT redeem | amount is 0. |
+| `bad redemption kind` | EBT redeem | redemptionKind is not 0 (KES) or 1 (kWh). |
+| `FIAT_VALUE_OUT_OF_BAND` | EBT redeem | The coin's fiatValueAtMint is outside the CAL-2 band. |
+| `KES_RATE_NOT_SET` | EBT redeem | The council has not set the KES rate. |
+| `ESCROW_ATTESTATION_SIG_INVALID` | EBT redeem | The escrow attestation is not signed by the attestor key EBT holds. |
+| `SOLVENCY_GUARD_FAILED` | EBT redeem | The float does not cover outstanding EBT at the rate; escalate, do not retry. |
+<!-- END GENERATED redeem-errors -->
 
 ## New or renamed ledger fields (indexer and dashboard readers)
 
