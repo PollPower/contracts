@@ -68,10 +68,11 @@ drops `_escrowRedeemedByEpoch`; its initial state grows from 1,348 to 1,358 B.
 
 - **Inserts:** verifier-key inserts and the lock update are 3.4% to 5.3% each,
   as before.
-- **Prediction held:** offline, pricing the constructor-initialized state
-  (`measure-deploy-cost-l9` alone uses an empty one), I predicted the EBT
-  ceremony deploy at about 43.8%: 43.3% offline, plus the 0.5 pts by which
-  that method read under the previous landed 42.8%. It landed at 43.7%.
+- **Prediction held:** the offline prediction for the EBT ceremony deploy was
+  about 43.8%. It priced the constructor-initialized state
+  (`measure-deploy-cost-l9` alone uses an empty one) at 43.3%, plus the
+  0.5 pts by which that method read under the previous landed 42.8%. It
+  landed at 43.7%.
 - **Keys:** the ceremony keys of both EBT and TariffRegistry are byte-identical
   to their full builds.
 
