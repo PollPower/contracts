@@ -42,10 +42,17 @@ K5 swap), before the first settle or redemption:
       6. TR `retuneClass` per class, statutory = the live lane total (operator);
       7. EBT `syncRegistryRoot` + mirror schedule, lanes, class retunes;
       8. EBT K5 swap (owner K4).
-      Not in this repo and still in the old order: the G16 plan in
-      `pollpower-ops/contracts/preprod-ceremony-checklist.md` §5a and
-      `tooling/g16/g16-step.mjs` / `council-approve.mjs` on branch
-      `wi16-g16-prep`. Reorder them before G16 runs.
+      The G16 tools are ported to this branch (2026-12-01) and run in this
+      order from `G16_SETUP` itself: `tooling/g16/g16-step.mjs` (status,
+      bootstrap, retune, ebt-mirror, k5-swap) and
+      `tooling/council/council-approve.mjs` actions `tr-charter`,
+      `tr-schedule`, `tr-lane`, `tr-advance` (new: advances to epoch 2 and
+      verifies the epoch, the schedule and every lane live). The retune
+      refuses before any signature unless the class's statutory share equals
+      the live lane total. Steps: `docs/runbooks/g16-setup.md`. Still in the
+      old order: the G16 plan in
+      `pollpower-ops/contracts/preprod-ceremony-checklist.md` §5a. Reorder it
+      before G16 runs.
 
 - [ ] **Confirm `settleView` is installed** on the new TariffRegistry: it is
       in the ceremony registry deploy (not a later insert), so check the

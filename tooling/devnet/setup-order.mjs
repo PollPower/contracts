@@ -22,16 +22,18 @@ export const TARIFF_SETUP = Object.freeze(['registerSchedule', 'registerLane', '
  * The Preprod G16 setup after the deploy steps, in order. The first
  * advanceEpoch installs the charter root (Preprod deploys with an empty
  * charter), so the schedule and its lanes take effect at epoch 2.
+ * `id` names the step for the G16 tools (tooling/g16/g16-lib.mjs G16_HANDLERS,
+ * g16-step.mjs status): this list is the only copy of the order.
  */
 export const G16_SETUP = Object.freeze([
-  { op: 'bootstrapActionLog', what: 'TR bootstrapActionLog(24)', who: 'deploy wallet' },
-  { op: 'advanceEpoch', what: 'TR advanceEpoch(1, rate, charter root): installs the charter', who: 'ring 2-of-3' },
-  { op: 'registerSchedule', what: 'TR registerSchedule, effective epoch 2', who: 'ring 2-of-3 + validator' },
-  { op: 'registerLane', what: 'TR registerLane for every statutory lane, effective epoch 2 (one pending epoch)', who: 'ring 2-of-3 per lane' },
-  { op: 'advanceEpoch', what: 'TR advanceEpoch(2): the schedule and its lanes go live', who: 'ring 2-of-3' },
-  { op: 'retuneClass', what: 'TR retuneClass for every class: statutoryTotalBps = the live lane total', who: 'operator key' },
-  { op: 'ebtMirror', what: 'EBT syncRegistryRoot, then mirror the schedule, each lane and each class retune', who: 'deploy wallet' },
-  { op: 'k5Swap', what: 'EBT execOwnerOp(1): meter-authority key to the relay\'s', who: 'owner K4' },
+  { id: 'bootstrap', op: 'bootstrapActionLog', what: 'TR bootstrapActionLog(24)', who: 'deploy wallet' },
+  { id: 'charter', op: 'advanceEpoch', what: 'TR advanceEpoch(1, rate, charter root): installs the charter', who: 'ring 2-of-3' },
+  { id: 'schedule', op: 'registerSchedule', what: 'TR registerSchedule, effective epoch 2', who: 'ring 2-of-3 + validator' },
+  { id: 'lanes', op: 'registerLane', what: 'TR registerLane for every statutory lane, effective epoch 2 (one pending epoch)', who: 'ring 2-of-3 per lane' },
+  { id: 'advance', op: 'advanceEpoch', what: 'TR advanceEpoch(2): the schedule and its lanes go live', who: 'ring 2-of-3' },
+  { id: 'retune', op: 'retuneClass', what: 'TR retuneClass for every class: statutoryTotalBps = the live lane total', who: 'operator key' },
+  { id: 'ebt-mirror', op: 'ebtMirror', what: 'EBT syncRegistryRoot, then mirror the schedule, each lane and each class retune', who: 'deploy wallet' },
+  { id: 'k5-swap', op: 'k5Swap', what: "EBT execOwnerOp(1): meter-authority key to the relay's", who: 'owner K4' },
 ].map((s) => Object.freeze(s)));
 
 /**

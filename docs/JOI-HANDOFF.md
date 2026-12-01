@@ -53,6 +53,13 @@ The adapter defaults to now minus 120 s.
 
 ## Admin app (council approvals, chips, registry operations)
 
+**Golden hash vectors: `docs/hash-vectors.json`.** Fixed inputs and the exact
+32-byte hashes for `councilChipHash` (register op 1, revoke op 2),
+`councilKesRateHash` and the TariffRegistry `setNationalContext` approval
+hash, generated from the compiled contracts. The file also spells out each
+layout (`layouts`: tag, field order, integer encoding). Build against these;
+`tests/contract/hash-vectors.test.mjs` keeps them true to the contracts.
+
 **Council actions run in proposal order.** Each setting stores the
 `currentTime` (proposal time) of the change last applied to it, and refuses
 an action whose time is at or before that (`COUNCIL_ACTION_OUT_OF_ORDER`).
