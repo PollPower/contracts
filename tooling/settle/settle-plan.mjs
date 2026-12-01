@@ -145,6 +145,43 @@ export function planSettleArgs(p) {
 }
 
 /**
+ * settle's argument positions by name (EBT v8 since 6fb1a18: 25 arguments,
+ * no tariff inputs). tests/contract/stage-args.test.mjs checks them against
+ * the compiled circuit.
+ */
+export const SETTLE_ARG = Object.freeze({
+  sessionID: 0, amount: 1, producerKey: 2, producerAddr: 3, meterKeyHash: 4, chipHwId: 5, chipSessionUwh: 6,
+  chipUptimeMs: 7, chipNonce: 8, chipPubkey: 9, chipSigR: 10, chipSigS: 11, hatSig: 12,
+  leviedBys: 13, laneKindBytes: 14, laneAmts: 15,
+  producerBps: 16, opsBps: 17, ldBps: 18, daoBps: 19,
+  producerAmt: 20, opsAmt: 21, divAmt: 22, daoAmt: 23, currentTime: 24, count: 25,
+});
+
+/**
+ * settle's argument list from named parts, with no checks (the planner's
+ * checks are planSettle's). For callers that must reach the contract with a
+ * call the planner refuses (devnet attacks), and for planSettle itself.
+ * @param {{ fields: any, chip: any, lanes: { leviedBy: Uint8Array, laneKindByte: bigint, amt: bigint }[],
+ *           bps: { producer: bigint, ops: bigint, ld: bigint, dao: bigint },
+ *           amts: { producer: bigint, ops: bigint, ld: bigint, dao: bigint }, currentTime: bigint }} o
+ */
+export function settleCallArgs(o) {
+  const f = o.fields;
+  const slot = (/** @type {number} */ i) => o.lanes[i];
+  return [
+    f.sessionID, toBig(f.amount), f.producerKey, f.producerAddr, f.meterKeyHash,
+    f.chipHwId, toBig(f.chipSessionUwh), toBig(f.chipUptimeMs), toBig(f.chipNonce),
+    o.chip.chipPubkey, o.chip.chipSigR, o.chip.chipSigS, hatSigOf(o.chip.hatSig),
+    [0, 1, 2, 3].map((i) => slot(i)?.leviedBy ?? ZERO),
+    [0, 1, 2, 3].map((i) => (slot(i) ? toBig(slot(i).laneKindByte) : 0n)),
+    [0, 1, 2, 3].map((i) => (slot(i) ? toBig(slot(i).amt) : 0n)),
+    o.bps.producer, o.bps.ops, o.bps.ld, o.bps.dao,
+    o.amts.producer, o.amts.ops, o.amts.ld, o.amts.dao,
+    o.currentTime,
+  ];
+}
+
+/**
  * planSettleArgs plus the planned split by name (review 2026-11-29, A): callers
  * read the slices from here, never from argument positions.
  * @param {any} p as planSettleArgs
@@ -177,20 +214,13 @@ export function planSettle(p) {
   if (producer < 0n) throw new Error('class shares exceed 10000 bps');
   const amount = toBig(p.fields.amount);
   const [producerAmt, opsAmt, divAmt, daoAmt, ...laneAmts] = slicesFor(amount, [producer, ops, ld, dao, ...lanes.map((r) => toBig(r.bpsShare))]);
-  const slot = (/** @type {number} */ i) => lanes[i];
-  const f = p.fields;
   const lanesBy4 = [0, 1, 2, 3].map((i) => laneAmts[i] ?? 0n);
-  const args = [
-    f.sessionID, amount, f.producerKey, f.producerAddr, f.meterKeyHash,
-    f.chipHwId, toBig(f.chipSessionUwh), toBig(f.chipUptimeMs), toBig(f.chipNonce),
-    p.chip.chipPubkey, p.chip.chipSigR, p.chip.chipSigS, hatSigOf(p.chip.hatSig),
-    [0, 1, 2, 3].map((i) => slot(i)?.leviedBy ?? ZERO),
-    [0, 1, 2, 3].map((i) => (slot(i) ? toBig(slot(i).laneKindByte) : 0n)),
-    lanesBy4,
-    producer, ops, ld, dao,
-    producerAmt, opsAmt, divAmt, daoAmt,
-    p.currentTime,
-  ];
+  const args = settleCallArgs({
+    fields: p.fields, chip: p.chip,
+    lanes: lanes.map((r, i) => ({ leviedBy: r.leviedBy, laneKindByte: toBig(r.laneKindByte), amt: laneAmts[i] })),
+    bps: { producer, ops, ld, dao }, amts: { producer: producerAmt, ops: opsAmt, ld: divAmt, dao: daoAmt },
+    currentTime: p.currentTime,
+  });
   return {
     args,
     split: { producer: producerAmt, ops: opsAmt, ld: divAmt, dao: daoAmt, lanes: lanesBy4 },

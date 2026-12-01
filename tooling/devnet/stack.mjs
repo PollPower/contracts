@@ -29,6 +29,7 @@ import {
   ALL_STAGES, createGateRecorder, laneGates, escrowGate, insufficientFundsFor, nextRetuneNonce,
   ebtTokenTypeHex, amountOfToken, errorText, nodeRejectedUnbalanced,
 } from './gate-lib.mjs';
+import { unregisteredChipSettleArgs, redeemCallArgs, tamperSettle } from './stage-args.mjs';
 import { TARIFF_SETUP, runSetup, setupSeqs } from './setup-order.mjs';
 import { createLedger9WalletProvider, createLedger9MidnightProvider } from '@midnight-ntwrk/midnight-js-types';
 import { PolkadotNodeClient, makeConfig as nodeClientConfig } from '@midnightntwrk/wallet-sdk-node-client';
@@ -496,11 +497,12 @@ async function joinEbtCapturingBalance(/** @type {any} */ dn) {
 
 /** A redeem's arguments: KWH (kind 1, no escrow check) or KES (kind 0, the attestor signs `att`). */
 async function redeemArgs(/** @type {bigint} */ amount, /** @type {bigint} */ kind, /** @type {{ float: bigint, outstanding: bigint, epoch: bigint }} */ att, /** @type {Uint8Array} */ redeemer) {
-  const P = (await loadModule('ebt-v8')).pureCircuits;
-  const self = hexToBytes(S.ebt);
-  const sig = RT.jubjubSchnorrSign(MSG1, [P.escrowMessage(self, att.float, att.outstanding, att.epoch)], ESCROW.sk);
-  const tp = { scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 100n };
-  return [amount, redeemer, label('gate payout ref'), kind, tp, att.float, att.outstanding, att.epoch, sig, nowSec()];
+  // The builder tests/contract/stage-args.test.mjs SA-5 runs on the compiled contract.
+  return redeemCallArgs({
+    P: (await loadModule('ebt-v8')).pureCircuits, ebtAddress: hexToBytes(S.ebt), amount, kind, att, redeemer,
+    payoutRef: label('gate payout ref'), escrowSk: ESCROW.sk, currentTime: nowSec(),
+    tariffPath: { scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 100n },
+  });
 }
 
 const STAGES = {
@@ -718,7 +720,9 @@ const STAGES = {
       void P; void self;
     }
 
-    // SD-3: settle (in the ceremony set) with everything valid except a registered chip.
+    // SD-3: settle (in the ceremony set) with everything valid except a
+    // registered chip. Built without the planner, which refuses an
+    // unregistered chip before submit (6fb1a18): the CONTRACT must refuse it.
     {
       const ebtMod = await loadModule('ebt-v8');
       const self = hexToBytes(A.ebt);
@@ -730,13 +734,10 @@ const STAGES = {
         chipUptimeMs: 7_200_000n, chipNonce: BigInt(Date.now()),
       };
       const s = signSettle(ebtMod, { addressBytes: self }, f, { chip: CHIP, hatSk: METER_AUTHORITY.sk });
-      const args = planSettleArgs({
-        ebtModule: ebtMod, ledger: await ledgerOf(dn, 'ebt-v8', A.ebt), fields: f, chip: s,
-        scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: nowSec(),
-      });
+      const args = unregisteredChipSettleArgs({ fields: f, chip: s, split: SPLIT, currentTime: nowSec() });
       const r = await refused(async () => (await join(dn, 'ebt-v8-ceremony', A.ebt)).callTx.settle(...args));
       const L = await ledgerOf(dn, 'ebt-v8', A.ebt);
-      check('SD-3 settle mid-deploy (valid HAT, no registered chip)', r.refused && L._totalSupply === 0n, `${r.why}; totalSupply ${L._totalSupply}`);
+      check('SD-3 settle mid-deploy (valid HAT, no registered chip)', r.refused && /CHIP_NOT_REGISTERED/.test(String(r.why)) && L._totalSupply === 0n, `${r.why}; totalSupply ${L._totalSupply}`);
     }
 
     // SD-4..6: an outsider (fresh signing key) tries every maintenance action.
@@ -1030,7 +1031,7 @@ const STAGES = {
       const args = planSettleArgs({
         ebtModule: ebtMod, ledger: await ledgerOf(dn, 'ebt-v8', S.ebt), fields: f,
         chip: { chipPubkey: genuine.chipPubkey, chipSigR, chipSigS, hatSig },
-        scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: nowSec(),
+        epoch: BigInt((await ledgerOf(dn, 'tariff-registry-v1', S.tr))._currentEpoch), currentTime: nowSec(),
       });
       const r = await ebt.callTx.settle(...args);
       S.badSettle = { tx: r?.public?.txId, sessionId: Buffer.from(f.sessionID).toString('hex') };
@@ -1433,7 +1434,8 @@ const STAGES = {
     const ebt = await join(dn, 'ebt-v8', S.ebt);
     scene(4, 'Attacks, refused');
     const L0 = await ledgerOf(dn, 'ebt-v8', S.ebt);
-    const plan = (/** @type {any} */ f, /** @type {any} */ s) => planSettleArgs({ ebtModule: ebtMod, ledger: L0, fields: f, chip: s, scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: nowSec() });
+    const epochNow = BigInt((await ledgerOf(dn, 'tariff-registry-v1', S.tr))._currentEpoch);
+    const plan = (/** @type {any} */ f, /** @type {any} */ s) => planSettleArgs({ ebtModule: ebtMod, ledger: L0, fields: f, chip: s, epoch: epochNow, currentTime: nowSec() });
     let accepted = 0;
     const attempt = async (/** @type {string} */ what, /** @type {any[]} */ args) => {
       try {
@@ -1455,16 +1457,11 @@ const STAGES = {
     const fresh = demoFields({ sid16: hx(new Uint8Array(createHash('sha256').update(`demo attack ${Date.now()}`).digest()).slice(0, 16)), uwh: '8000000', uptime: '3600000', nonce: String(Date.now() + 1) });
     const s2 = signSettle(ebtMod, { addressBytes: hexToBytes(S.ebt) }, fresh, { chip: CHIP, hatSk: METER_AUTHORITY.sk });
     {
-      const a = plan(fresh, s2);
-      a[24] = a[24] + a[26]; a[26] = 0n;
-      await attempt('Valid reading, dividend slice redirected to the producer', a);
+      await attempt('Valid reading, dividend slice redirected to the producer', tamperSettle(plan(fresh, s2), 'redirectDividend'));
     }
     // c) same reading, statutory lane dropped and its slice handed to the producer
     {
-      const a = plan(fresh, s2);
-      a[24] = a[24] + a[19][0];
-      a[17] = [ZERO, ZERO, ZERO, ZERO]; a[18] = [0n, 0n, 0n, 0n]; a[19] = [0n, 0n, 0n, 0n];
-      await attempt('Valid reading, statutory lane skipped', a);
+      await attempt('Valid reading, statutory lane skipped', tamperSettle(plan(fresh, s2), 'dropLanes'));
     }
     const L1 = await ledgerOf(dn, 'ebt-v8', S.ebt);
     say(`EBT supply unchanged: ${L0._totalSupply} -> ${L1._totalSupply}.`);
@@ -1488,7 +1485,7 @@ const STAGES = {
       const rd = ebtMod.pureCircuits.settleRecordDigest(self, f.sessionID, f.amount, f.producerKey, f.producerAddr, f.meterKeyHash, f.chipHwId, f.chipSessionUwh, f.chipUptimeMs, f.chipNonce);
       const hatSig = RT.jubjubSchnorrSign(MSG1, [ebtMod.pureCircuits.hatMessage(self, rd, genuine.chipPubkey, chipSigR, chipSigS)], METER_AUTHORITY.sk);
       say('A compromised meter-authority-service countersigns a reading whose chip signature is garbage.');
-      const args = planSettleArgs({ ebtModule: ebtMod, ledger: await ledgerOf(dn, 'ebt-v8', S.ebt), fields: f, chip: { chipPubkey: genuine.chipPubkey, chipSigR, chipSigS, hatSig }, scheduleId: hexToBytes(S.scheduleId), classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: nowSec() });
+      const args = planSettleArgs({ ebtModule: ebtMod, ledger: await ledgerOf(dn, 'ebt-v8', S.ebt), fields: f, chip: { chipPubkey: genuine.chipPubkey, chipSigR, chipSigS, hatSig }, epoch: BigInt((await ledgerOf(dn, 'tariff-registry-v1', S.tr))._currentEpoch), currentTime: nowSec() });
       const r = await timed('Proving and submitting the forged settle', () => ebt.callTx.settle(...args));
       D.forged = { tx: r?.public?.txId, sessionId: hx(f.sessionID) };
       save();
