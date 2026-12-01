@@ -59,12 +59,12 @@ then settles once to show the lane is paid.
 
 ## Devnet dry run
 
-After the ceremony dry run, on the same devnet:
+`tooling/g16/g16-dry-run.sh <work dir>` runs it all through the real tools on
+a fresh devnet. Phase 1: the ceremony dry run, then G16 up to the advance.
+Phase 2 (`--resume`): the resume check, the remaining steps, then
+`g16-dry-settle.mjs`.
 
-1. `g16-step --devnet-dry-run --make-dry-params <dir> --inputs <dry inputs.json>`
-   writes the params and the throwaway keys.
-2. Run every step above with `--devnet-dry-run`. Pass `--dry-keys <dir>/g16-dry-keys.json`
-   for the key steps, and sign with
-   `tooling/council/dry-ring-sign.mjs --secrets <dry inputs>.secrets.json`
-   for the council steps.
-3. Run `tooling/g16/g16-dry-settle.mjs --devnet-dry-run`.
+Passed 2026-12-01: record `docs/devnet-passes/2026-12-01-g16-dry-run.json`.
+- The resume check after the advance: every earlier step read `done`, and
+  every earlier council action refused to prepare again.
+- The settle paid the lane 300 of 10,000 EBT.

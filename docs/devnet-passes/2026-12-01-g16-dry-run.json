@@ -1,0 +1,251 @@
+{
+  "kind": "G16 devnet dry run through the real tools",
+  "date": "2026-12-01",
+  "gitCommit": "ca726259a6f3a2c67bc67b1e7bc3cf26ca511140",
+  "devnetPass": "2026-12-01T10-51-34-541Z-pass.json",
+  "procedure": "tooling/g16/g16-dry-run.sh (phase 1: ceremony dry run, G16 up to the advance; phase 2 --resume: resume check, retune, ebt-mirror, k5-swap, dry settle)",
+  "ceremonyRecord": {
+    "devnetPass": "2026-12-01T10-51-34-541Z-pass.json",
+    "council": "1a6d612ac4f6476775193201fb82af1c6f0c101fa7e6136d6b86895bd73cb8c1",
+    "councilFinal": true,
+    "tr": "942423b4ce54edce31190f54a520c6fec6df9f40d7ab6185dbcd5a2cb828a602",
+    "trFinal": true,
+    "ebt": "25e1538bf3e3ea25c8d479a75bde414940db4f4a442d44989be2a5c4af2841bf",
+    "ebtFinal": true,
+    "sd2Ebt": "477abb0cea655eb39caea89939d0b60a12f8ba805a66cf0cb9c87e2961d710f9",
+    "sd2Node": {
+      "contract": "477abb0cea655eb39caea89939d0b60a12f8ba805a66cf0cb9c87e2961d710f9",
+      "circuit": "getRegistryActionLogHeadSeq",
+      "opsBefore": 7,
+      "control": {
+        "accepted": true
+      },
+      "accepted": false,
+      "nodeRejected": true,
+      "error": "submitTx rejected the transaction (circuit 'getRegistryActionLogHeadSeq'). The provider's own failure is on `cause`, with its message redacted of anything that could carry transaction or witness material; read the provider's own logs for the unredacted detail. | ProviderFailedError | (FiberFailure) ",
+      "stateUnchanged": true,
+      "ok": true,
+      "abandoned": true
+    },
+    "ld": "3568129d5afeeb2aac66782f3b6ec1e22e211605ecc26168c2c3e6ab56c907b3",
+    "ldFinal": true
+  },
+  "g16Params": {
+    "note": "DEVNET DRY RUN ONLY (public values; throwaway keys not recorded)",
+    "charter": {
+      "nodeIds": [
+        "d5bb77a3becdd38e4751b803f9f8a70c14ecf1f6bbef97a8b2cedb5e63051207",
+        "ab59ded5a8848d2003971496c16e1051f249433d4c5ca70814f627e1578ad202"
+      ]
+    },
+    "refRateFiatPerKwh": "100",
+    "schedule": {
+      "nodeId": "ab59ded5a8848d2003971496c16e1051f249433d4c5ca70814f627e1578ad202",
+      "scheduleHashHex": "567d24ce8a06671239f68b8ff4f5b5c9b34f1b52f95f723a2960278958821807",
+      "operatorPk": {
+        "x": "10178607936274386594746381538062481364146190026418134986532173551420095293346",
+        "y": "3576748779643644153549716998924990026673251016787187524134107263450563821718"
+      }
+    },
+    "class": {
+      "classPathHex": "d2b3aa1dfa4eea6037ea6d1a9eb88248076cbde5437439a2caea1e905991250e",
+      "rateFiatPerKwh": "100",
+      "split": {
+        "producerShareBps": "5700",
+        "ldShareBps": "1000",
+        "opsShareBps": "2000",
+        "daoShareBps": "500",
+        "operatorMarginBps": "500",
+        "statutoryTotalBps": "300"
+      }
+    },
+    "statutoryAccounts": [
+      "8de03a6139bb2e8265f1b2a3e65d381a30aa8ec891583dd09b0bda21626bda09"
+    ],
+    "lanes": [
+      {
+        "laneKindByte": "1",
+        "leviedByHex": "b9da777b5d745e331ffd459c83d6616d7ffdb6ed3ae4d107089e68e7afa92a07",
+        "bpsShare": "300",
+        "remitAddressHex": "8de03a6139bb2e8265f1b2a3e65d381a30aa8ec891583dd09b0bda21626bda09",
+        "basis": "0",
+        "applicabilityHashHex": "2d33f1df3990788596c1d22cdecd48844eff992f85332a8363ad1bef42a2c50c",
+        "statuteRefHashHex": "0a64479fb44264e29891e845a40964e856dd6555f04547ddb60e9890cdc5fa02",
+        "remittanceMode": "1"
+      }
+    ],
+    "meterAuthority": {
+      "newPk": {
+        "x": "47691237916656381776435467041648118430334410662222504767781190918389209649940",
+        "y": "39585414366654786203281350087040948334569193920330134743141651273670492816284"
+      }
+    }
+  },
+  "phase1": {
+    "steps": [
+      "### 22:48:07 A ceremony dry run",
+      "### 22:48:10 ceremony step council",
+      "### 22:48:48 ceremony step tariff",
+      "### 22:52:30 ceremony step ebt",
+      "### 22:57:07 ceremony step sd2-node",
+      "### 22:57:51 ceremony step ld",
+      "### 22:58:30 B G16 params, throwaway keys, council keys file",
+      "### 22:58:33 g16-step status",
+      "### 22:58:36 C G16 up to the advance",
+      "### 22:58:36 g16-step bootstrap",
+      "### 22:59:43 council tr-charter (charter): prepare",
+      "### 22:59:46 council tr-charter (charter): submit slot 0",
+      "### 23:00:38 council tr-charter (charter): submit slot 1",
+      "### 23:01:25 council tr-charter (charter): execute",
+      "### 23:03:14 council tr-schedule (schedule): prepare",
+      "### 23:03:17 council tr-schedule (schedule): submit slot 0",
+      "### 23:04:00 council tr-schedule (schedule): submit slot 1",
+      "### 23:04:43 council tr-schedule (schedule): execute",
+      "### 23:08:08 council tr-lane (lane0): prepare",
+      "### 23:08:11 council tr-lane (lane0): submit slot 0",
+      "### 23:08:55 council tr-lane (lane0): submit slot 1",
+      "### 23:09:44 council tr-lane (lane0): execute",
+      "### 23:13:26 council tr-advance (advance): prepare",
+      "### 23:13:29 council tr-advance (advance): submit slot 0",
+      "### 23:14:19 council tr-advance (advance): submit slot 1",
+      "### 23:15:06 council tr-advance (advance): execute",
+      "### 23:16:55 STOP after the advance (simulated end of session)"
+    ],
+    "readBack": [
+      "[approve:dry-run] OK   TR _governanceRoot = f9e9ef0043c20124aa75e011a5a44627588579741dbde5eefb65b9be9e27168c",
+      "[approve:dry-run] OK   TR epoch 1 (approved: 1)",
+      "[approve:dry-run] OK   TR reference rate 100 (K3 100)",
+      "[approve:dry-run] executed in 105s: install the charter root in the TariffRegistry (advanceEpoch; re-passes K3)",
+      "[approve:dry-run] OK   schedule for node ab59ded5a8848d2003971496c16e1051f249433d4c5ca70814f627e1578ad202: 95bb2cc684f0a54491dcf8e967cb7c56f145297ff08cb50254235cc61144d6a4",
+      "[approve:dry-run] OK   schedule hash, rate 100, effective epoch 2 as approved",
+      "[approve:dry-run] executed in 200s: register the first schedule in the TariffRegistry (registerSchedule; the validator key signs at execute)",
+      "[approve:dry-run] OK   lane registered: 300 bps to 8de03a6139bb2e8265f1b2a3e65d381a30aa8ec891583dd09b0bda21626bda09, effective epoch 2",
+      "[approve:dry-run] executed in 217s: register a statutory lane in the TariffRegistry (registerLane, effective with the schedule; --lane <index>)",
+      "[approve:dry-run] OK   TR epoch 2 (approved: epoch 2)",
+      "[approve:dry-run] OK   schedule 95bb2cc684f0… live at epoch 2 (effective 2)",
+      "[approve:dry-run] OK   lane 0 (kind 1, 300 bps): live (effective 2, retired 0)",
+      "[approve:dry-run] OK   live lane total 300 bps = class statutory 300",
+      "[approve:dry-run] OK   charter root and reference rate unchanged (K3 100)",
+      "[approve:dry-run] executed in 105s: advance the TariffRegistry to the schedule's effective epoch (advanceEpoch; the schedule and every lane go live; re-passes K3 and the charter root)"
+    ]
+  },
+  "phase2": {
+    "steps": [
+      "### 23:17:05 R resume: re-read the chain",
+      "### 23:17:05 g16-step status",
+      "### 23:17:13 resume: prepare tr-charter refused (already done)",
+      "### 23:17:17 resume: prepare tr-schedule refused (already done)",
+      "### 23:17:20 resume: prepare tr-lane --lane 0 refused (already done)",
+      "### 23:17:24 resume: prepare tr-advance refused (already done)",
+      "### 23:17:37 C G16 after the advance",
+      "### 23:17:37 g16-step retune",
+      "### 23:19:32 g16-step ebt-mirror",
+      "### 23:25:02 g16-step k5-swap",
+      "### 23:25:30 g16-step status",
+      "### 23:25:33 D dry settle",
+      "### 23:29:43 ALL DONE"
+    ],
+    "statusOnResume": [
+      "[g16:dry-run] bootstrap   done: the action log is bootstrapped",
+      "[g16:dry-run] charter     done: the charter root is installed (registry at epoch 2)",
+      "[g16:dry-run] schedule    done: node ab59ded5a884… has schedule 95bb2cc684f0…",
+      "[g16:dry-run] lanes       done: 1 lane registered",
+      "[g16:dry-run] advance     done: the registry is at epoch 2; the schedule is effective from epoch 2",
+      "[g16:dry-run] retune      NEXT",
+      "[g16:dry-run] ebt-mirror  waiting: retune the class first (step retune)",
+      "[g16:dry-run] k5-swap     pending"
+    ],
+    "resumeRefusals": [
+      "### 23:17:13 resume: prepare tr-charter refused (already done)",
+      "### 23:17:17 resume: prepare tr-schedule refused (already done)",
+      "### 23:17:20 resume: prepare tr-lane --lane 0 refused (already done)",
+      "### 23:17:24 resume: prepare tr-advance refused (already done)"
+    ],
+    "councilActionChecks": [
+      "OK   pending file addresses = ceremony record (council, tr)",
+      "OK   council slots = council file",
+      "OK   council epoch 0 (prepared at 0), threshold 2",
+      "OK   approvals recorded: 2 of 3 (threshold 2)",
+      "OK   TR consumed the action 80d84160fc0e14f3465f005d0cc53678b58f196be73db06c14606bf38d4006a5 (runs once)",
+      "OK   TR _governanceRoot = f9e9ef0043c20124aa75e011a5a44627588579741dbde5eefb65b9be9e27168c",
+      "OK   TR epoch 2 (approved: 1)",
+      "OK   TR reference rate 100 (K3 100)",
+      "OK   tr still finalized",
+      "OK   council still finalized",
+      "OK   pending file addresses = ceremony record (council, tr)",
+      "OK   council slots = council file",
+      "OK   council epoch 0 (prepared at 0), threshold 2",
+      "OK   approvals recorded: 2 of 3 (threshold 2)",
+      "OK   TR consumed the action e35d98808c9119b597657f90564ad62fa2c68e6ba9cdef3179b1686f95cbde34 (runs once)",
+      "OK   schedule for node ab59ded5a8848d2003971496c16e1051f249433d4c5ca70814f627e1578ad202: 95bb2cc684f0a54491dcf8e967cb7c56f145297ff08cb50254235cc61144d6a4",
+      "OK   schedule hash, rate 100, effective epoch 2 as approved",
+      "OK   tr still finalized",
+      "OK   council still finalized",
+      "OK   pending file addresses = ceremony record (council, tr)",
+      "OK   council slots = council file",
+      "OK   council epoch 0 (prepared at 0), threshold 2",
+      "OK   approvals recorded: 2 of 3 (threshold 2)",
+      "OK   TR consumed the action 83f7801948186e4e90bceb8f2b54a2940701febd64c528224ca4b5387869e135 (runs once)",
+      "OK   lane registered: 300 bps to 8de03a6139bb2e8265f1b2a3e65d381a30aa8ec891583dd09b0bda21626bda09, effective epoch 2",
+      "OK   tr still finalized",
+      "OK   council still finalized",
+      "OK   pending file addresses = ceremony record (council, tr)",
+      "OK   council slots = council file",
+      "OK   council epoch 0 (prepared at 0), threshold 2",
+      "OK   approvals recorded: 2 of 3 (threshold 2)",
+      "OK   TR consumed the action f9bf10ae8d57fa264138f171acdb3bb971b67ab2d879e95bb957ec75304ef317 (runs once)",
+      "OK   TR epoch 2 (approved: epoch 2)",
+      "OK   schedule 95bb2cc684f0… live at epoch 2 (effective 2)",
+      "OK   lane 0 (kind 1, 300 bps): live (effective 2, retired 0)",
+      "OK   live lane total 300 bps = class statutory 300",
+      "OK   charter root and reference rate unchanged (K3 100)",
+      "OK   tr still finalized",
+      "OK   council still finalized"
+    ],
+    "g16": [
+      "[g16:dry-run] retuneClass landed in 110s",
+      "[g16:dry-run] retune: done: the class has this split and rate (retuned at 1796134540)",
+      "[g16:dry-run] syncRegistryRoot landed in 19s",
+      "[g16:dry-run] mirrorScheduleLifecycle landed in 102s",
+      "[g16:dry-run] mirrorRegisterLane landed in 103s",
+      "[g16:dry-run] mirrorClassStatutoryTotal landed in 101s",
+      "[g16:dry-run] ebt-mirror: done: EBT mirrors are current",
+      "[g16:dry-run] execOwnerOp landed in 24s",
+      "[g16:dry-run] k5-swap: done: EBT uses this meter-authority key"
+    ],
+    "finalStatus": [
+      "[g16:dry-run] bootstrap   done: the action log is bootstrapped",
+      "[g16:dry-run] charter     done: the charter root is installed (registry at epoch 2)",
+      "[g16:dry-run] schedule    done: node ab59ded5a884… has schedule 95bb2cc684f0…",
+      "[g16:dry-run] lanes       done: 1 lane registered",
+      "[g16:dry-run] advance     done: the registry is at epoch 2; the schedule is effective from epoch 2",
+      "[g16:dry-run] retune      done: the class has this split and rate (retuned at 1796134540)",
+      "[g16:dry-run] ebt-mirror  done: EBT mirrors are current",
+      "[g16:dry-run] k5-swap     done: EBT uses this meter-authority key"
+    ],
+    "settle": [
+      "[g16:dry-settle] undeployed: indexer http://127.0.0.1:18088/api/v4/graphql, node http://127.0.0.1:19944/, proof server http://127.0.0.1:16300/",
+      "[g16:dry-settle] producer attested (owner key)",
+      "[g16:dry-settle] chip registered to the G16 schedule and class (council 2 of 3)",
+      "[g16:dry-settle] planned split: producer 6200, ops 2000, dividend 1000, dao 500, lanes 300/0/0/0",
+      "[g16:dry-settle] settle landed in 108s; lane paid 300 EBT to 8de03a6139bb2e82… (remit mode 1); supply +10000"
+    ]
+  },
+  "settle": {
+    "at": "2026-12-01T14:29:43.503Z",
+    "amount": "10000",
+    "split": {
+      "producer": "6200",
+      "ops": "2000",
+      "ld": "1000",
+      "dao": "500",
+      "lanes": [
+        "300",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "sessionID": "5037d861465d572f928d7eaad9f6017a00000000000000000000000000000000"
+  }
+}
