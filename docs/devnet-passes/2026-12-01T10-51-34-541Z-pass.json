@@ -1,0 +1,303 @@
+{
+  "startedAt": "2026-12-01T10:51:34.541Z",
+  "gitCommit": "d765ee60f8f1660b0863d98d3b71e8718433247f",
+  "gitClean": true,
+  "manifest": {
+    "builds": {
+      "multisig-v8": "691c313dcced96ef79981dbd1a60f63bdb100120810acf8234af73264d05a1aa",
+      "tariff-registry-v1": "072dbc661c75f29342089750803777719808b9b83c98d8f9f21cf34e685fde43",
+      "tariff-registry-v1-ceremony": "cab2a30af6e79b43fc9320b91ab710f99699a679a4ddb689f245af0e2e68b6a9",
+      "ebt-v8": "68d04702ee6b3a9c38dee7c628c11d88a32a7c8e585030bbb0adec81586222ae",
+      "ebt-v8-ceremony": "d7a7bfb7dcc888d24330687df13f62663866d3e4676557097f0a6aea8201f2cc",
+      "living-dividend-v3": "6115257c515b88664fb32245db56858ea824e70d37b2b6b5d69e49d3de279959"
+    },
+    "deployCode": {
+      "tooling/deploy/deploy-suite.mjs": "76289378a1850443c869098e0e976da90c3cec461c1ff8113948f084601b875f",
+      "tooling/deploy/network.mjs": "cd47b382a82a513a2035c40385752a311aef765ac15b222387bfa9070d095fd4",
+      "tooling/deploy/finalize.mjs": "dce85202097ee40c50f40cdd383e0c87c92eef7d87e95bdba8fa36cd246738de",
+      "tooling/council/council-keys-guard.mjs": "b45e89d0ca9f4e0c9d384f22c28ebccf43910282af7499381210247f313af509",
+      "tooling/midnight-providers.mjs": "eac9fe7593db2120e8d8db28a7fe5b020d608cd6b423a5f7750ced2a13b3e7b6",
+      "tooling/proving/serial-proof-provider.mjs": "5d71d659446894884eecc09b606ddda7f18a15bc447990477b1552d7a5e0e229"
+    }
+  },
+  "proofServerResetPerProof": true,
+  "network": "undeployed",
+  "proofServerRestartedAt": "2026-12-01T10:51:33.899Z",
+  "stages": [
+    {
+      "stage": "council",
+      "ok": true,
+      "seconds": 88
+    },
+    {
+      "stage": "tariff",
+      "ok": true,
+      "seconds": 1194
+    },
+    {
+      "stage": "ebt",
+      "ok": true,
+      "seconds": 767
+    },
+    {
+      "stage": "settle",
+      "ok": true,
+      "seconds": 115
+    },
+    {
+      "stage": "ld",
+      "ok": true,
+      "seconds": 335
+    },
+    {
+      "stage": "settle",
+      "ok": true,
+      "seconds": 115
+    },
+    {
+      "stage": "claim",
+      "ok": true,
+      "seconds": 65
+    },
+    {
+      "stage": "service",
+      "ok": true,
+      "seconds": 366
+    },
+    {
+      "stage": "relay",
+      "ok": true,
+      "seconds": 192
+    },
+    {
+      "stage": "watcher",
+      "ok": true,
+      "seconds": 114
+    },
+    {
+      "stage": "attacks",
+      "ok": true,
+      "seconds": 651
+    },
+    {
+      "stage": "rotation",
+      "ok": true,
+      "seconds": 273
+    },
+    {
+      "stage": "gate",
+      "ok": true,
+      "seconds": 2393
+    }
+  ],
+  "result": "pass",
+  "finishedAt": "2026-12-01T12:42:42.940Z",
+  "gateResults": {
+    "DG-1": "pass",
+    "DG-1b": "pass",
+    "DG-3b": "pass",
+    "DG-4": "pass",
+    "DG-3": "pass",
+    "DG-8": "pass",
+    "DG-1c": "pass"
+  },
+  "gate": {
+    "DG-1": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "the caller holds no EBT",
+          "ok": true,
+          "detail": "wallet EBT 0",
+          "at": "2026-12-01T12:05:02.308Z"
+        },
+        {
+          "label": "redeem with no EBT supplied is refused: the transaction does not balance (no EBT for its input)",
+          "ok": true,
+          "detail": "wallet refused to balance: insufficient funds of EBT (606601054e88d5dd...), amount -1000",
+          "at": "2026-12-01T12:05:08.848Z"
+        },
+        {
+          "label": "no ledger change (_totalSupply, _totalRedeemed, redemption count)",
+          "ok": true,
+          "detail": "supply 36345 -> 36345, redeemed 0 -> 0",
+          "at": "2026-12-01T12:05:18.880Z"
+        }
+      ]
+    },
+    "DG-1b": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "the caller's wallet holds EBT (token 606601054e88... from the gate settles)",
+          "ok": true,
+          "detail": "wallet EBT 18500",
+          "at": "2026-12-01T12:38:37.306Z"
+        },
+        {
+          "label": "redeem of exactly 1000 EBT from the caller's wallet lands",
+          "ok": true,
+          "detail": "redemptions 0 -> 1",
+          "at": "2026-12-01T12:39:00.426Z"
+        },
+        {
+          "label": "the caller's EBT balance drops by amount",
+          "ok": true,
+          "detail": "wallet 18500 -> 17500",
+          "at": "2026-12-01T12:39:00.426Z"
+        },
+        {
+          "label": "EBT's own EBT balance rises by amount (locked) and equals _totalRedeemed",
+          "ok": true,
+          "detail": "contract 0 -> 1000, _totalRedeemed 1000",
+          "at": "2026-12-01T12:39:00.427Z"
+        },
+        {
+          "label": "_totalSupply drops by amount",
+          "ok": true,
+          "detail": "supply 66345 -> 65345",
+          "at": "2026-12-01T12:39:00.430Z"
+        },
+        {
+          "label": "after DG-8 too: EBT's own EBT balance equals _totalRedeemed (no circuit sends EBT out)",
+          "ok": true,
+          "detail": "contract 1150, _totalRedeemed 1150",
+          "at": "2026-12-01T12:42:19.288Z"
+        }
+      ]
+    },
+    "DG-3b": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "settle after a retune not yet re-mirrored is refused CLASS_MIRROR_STALE",
+          "ok": true,
+          "detail": "refused CLASS_MIRROR_STALE; supply change 0",
+          "at": "2026-12-01T12:07:13.387Z"
+        },
+        {
+          "label": "after mirrorClassStatutoryTotal for the retune, the next settle lands",
+          "ok": true,
+          "detail": "supply +10000 (want +10000), 1 lane slice(s) paid (want 1)",
+          "at": "2026-12-01T12:11:13.555Z"
+        }
+      ]
+    },
+    "DG-4": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "settle leaving out a live lane (not yet mirrored) is refused LANE_TOTAL_MISMATCH",
+          "ok": true,
+          "detail": "refused LANE_TOTAL_MISMATCH; supply change 0",
+          "at": "2026-12-01T12:19:38.529Z"
+        },
+        {
+          "label": "lane mirrored and class retuned to the new total: settle lands paying both lanes",
+          "ok": true,
+          "detail": "supply +10000 (want +10000), 2 lane slice(s) paid (want 2)",
+          "at": "2026-12-01T12:27:25.648Z"
+        }
+      ]
+    },
+    "DG-3": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "settle with a lane mirror one change behind is refused LANE_MIRROR_STALE",
+          "ok": true,
+          "detail": "refused LANE_MIRROR_STALE; supply change 0",
+          "at": "2026-12-01T12:30:50.203Z"
+        },
+        {
+          "label": "after re-mirroring the change (and the class retune), the next settle lands",
+          "ok": true,
+          "detail": "supply +10000 (want +10000), 1 lane slice(s) paid (want 1)",
+          "at": "2026-12-01T12:38:37.304Z"
+        }
+      ]
+    },
+    "DG-8": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "a KES redemption before the council rate is refused KES_RATE_NOT_SET",
+          "ok": true,
+          "detail": "refused KES_RATE_NOT_SET",
+          "at": "2026-12-01T12:39:00.488Z"
+        },
+        {
+          "label": "redemption 1 of 50 against epoch 1 lands (within its outstanding 250)",
+          "ok": true,
+          "detail": "redeemed +50, running total 50, priced at 2 KES/EBT",
+          "at": "2026-12-01T12:41:32.410Z"
+        },
+        {
+          "label": "redemption 2 of 50 against epoch 1 lands (within its outstanding 250)",
+          "ok": true,
+          "detail": "redeemed +50, running total 100, priced at 2 KES/EBT",
+          "at": "2026-12-01T12:41:56.490Z"
+        },
+        {
+          "label": "151 more against the same epoch is refused ESCROW_OUTSTANDING_EXCEEDED",
+          "ok": true,
+          "detail": "refused ESCROW_OUTSTANDING_EXCEEDED",
+          "at": "2026-12-01T12:41:56.616Z"
+        },
+        {
+          "label": "a float one KES short of outstanding x rate is refused SOLVENCY_GUARD_FAILED",
+          "ok": true,
+          "detail": "refused SOLVENCY_GUARD_FAILED",
+          "at": "2026-12-01T12:41:56.686Z"
+        },
+        {
+          "label": "a new epoch within TIME_SKEW of the last redemption carries the total: 51 refused ESCROW_OUTSTANDING_EXCEEDED",
+          "ok": true,
+          "detail": "refused ESCROW_OUTSTANDING_EXCEEDED",
+          "at": "2026-12-01T12:41:56.817Z"
+        },
+        {
+          "label": "the carried total leaves 50 of epoch 2's outstanding 150: that lands",
+          "ok": true,
+          "detail": "redeemed +50, running total 150",
+          "at": "2026-12-01T12:42:19.165Z"
+        },
+        {
+          "label": "the older epoch can no longer be used (ESCROW_ATTESTATION_SUPERSEDED)",
+          "ok": true,
+          "detail": "refused ESCROW_ATTESTATION_SUPERSEDED",
+          "at": "2026-12-01T12:42:19.237Z"
+        }
+      ]
+    },
+    "DG-1c": {
+      "result": "pass",
+      "steps": [
+        {
+          "label": "built a proven redeem with its fee (DUST) balanced and no EBT input, and submitted it to the node directly",
+          "ok": true,
+          "detail": "balanced (fee only); submitted; local ledger check: @midnightntwrk/wallet-sdk-capabilities/validation/validationService/WellFormedError {\"_tag\":\"@midnightntwrk/wallet-sdk-capabilities/validation/validationService; wallet held 17350 EBT",
+          "at": "2026-12-01T12:42:27.898Z"
+        },
+        {
+          "label": "the node rejects it as unbalanced (1010 Invalid Transaction, Custom error: 138 BalanceCheckOverspend)",
+          "ok": true,
+          "detail": "node refused: 1010 Invalid Transaction, Custom error: 138 (ledger BalanceCheckOverspend)",
+          "at": "2026-12-01T12:42:27.898Z"
+        },
+        {
+          "label": "no ledger change (_totalSupply, _totalRedeemed, redemption count)",
+          "ok": true,
+          "detail": "supply 65195 -> 65195, redemptions 4 -> 4",
+          "at": "2026-12-01T12:42:42.939Z"
+        }
+      ]
+    }
+  },
+  "addresses": {
+    "council": "77ec57e1400b598e690e7b0816748e8cb0071eaff20df6f34cb92fe9b47c8cb6",
+    "tariffRegistry": "a8ac0ec34538d5f80a8e324968ffbe2f0047af44511d401929a4c61ab69c46ef",
+    "ebt": "0b6585f6725337c24b1b5ccdf2bea8cf0cc6ad04a10cac822b525aecb711ca06",
+    "livingDividend": "6fae1bf10e71439f05fc7811457a6c313a418edd4ac3a77b96557038e694aae6"
+  }
+}
