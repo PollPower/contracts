@@ -54,7 +54,8 @@ export const charterRoot = (() => {
   return h;
 })();
 const pathBits = (seq) => Array.from({ length: DEPTH }, (_, i) => ((seq >> BigInt(i)) & 1n) === 1n);
-export const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
+import { le32 } from '../../tooling/bytes.mjs';
+export { le32 };
 /** TariffRegistry's (and EBT's) laneKey(scheduleId, leviedBy, kind). */
 export const laneKeyOf = (scheduleId, leviedBy, kind) =>
   runtimePersistentHash([padTag('pp:tariff:v1:laneKey'), scheduleId, leviedBy, le32(kind)]);

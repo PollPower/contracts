@@ -292,7 +292,10 @@ test('C1c-EBT-RC5 (negative): an executed approval cannot be replayed', { skip }
   const args = [RE.producerKey, RE.producerAddr, RE.amount, 1n, b32(0x43), TP, NOW];
   assert.equal(e.ledger()._consumedCouncilActions.member(councilHashFor(e, args)), true);
   // Same reissue again (fresh co-signature for the next seq), approval reused: refused.
-  await assert.rejects(reissueCall(e, goodCoSig(mod, e, 1n), NOW, RE, { council: false }), /cooldown|Action already executed/);
+  // Since ultrareview 2026-12-01 the proposal-order guard (its time is not
+  // after the last applied one) refuses it first; the consumed-action record
+  // stays as the second line.
+  await assert.rejects(reissueCall(e, goodCoSig(mod, e, 1n), NOW, RE, { council: false }), /COUNCIL_ACTION_OUT_OF_ORDER|cooldown|Action already executed/);
 });
 
 // ---------------------------------------------------------------- redeem ---

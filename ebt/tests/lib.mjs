@@ -165,9 +165,11 @@ export class EBT {
     this.reissuanceCount = 0n;
     this.reissuanceLog = new Map();
     this._lastReissueTime = 0n;
+    this._lastReissueApprovedAt = 0n;                 // ultrareview 2026-12-01 (#1): proposal time of the last reissue
     this._redemptionCount = 0n;
     this._redemptionLog = new Map();
-    this._escrowRedeemedByEpoch = new Map();          // review 2026-11-29: attestationEpoch -> EBT redeemed
+    this._escrowRedeemedTotal = 0n;                   // ultrareview 2026-12-01 (#4): EBT redeemed for KES since a clean snapshot
+    this._escrowLastRedeemAt = 0n;                    // latest KES redemption stamp (max)
     this._escrowAttestorSetAt = 0n;                   // review 2026-11-29: proposal time of the last rotation
     this._latestEscrowEpoch = 0n;                     // newest attestationEpoch accepted
     this._kesRedemptionRate = 0n;                     // ultrareview #2: council-set KES per EBT
@@ -601,14 +603,17 @@ export class EBT {
       if (!(blockNow < BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE)) {
         revert('ESCROW_ATTESTATION_STALE');
       }
-      // Review 2026-11-29 (#1): the float (KES) covers outstanding EBT x rate;
-      // EBT redeemed per attestation epoch never exceeds its outstanding.
+      // Review 2026-11-29 (#1): the float (KES) covers outstanding EBT x rate.
       if (!(BigInt(attestedTrustFloat) >= BigInt(attestedOutstandingEbt) * rate)) revert('SOLVENCY_GUARD_FAILED');
+      // Ultrareview 2026-12-01 (#4): one total across epochs; restarts only on a
+      // newer epoch at or after the latest redemption stamp + TIME_SKEW.
       const ep = BigInt(attestationEpoch);
-      const redeemedAfter = (this._escrowRedeemedByEpoch.get(ep) ?? 0n) + BigInt(amount);
+      const clean = ep > this._latestEscrowEpoch && ep >= this._escrowLastRedeemAt + TIME_SKEW;
+      const redeemedAfter = (clean ? 0n : this._escrowRedeemedTotal) + BigInt(amount);
       if (redeemedAfter > BigInt(attestedOutstandingEbt)) revert('ESCROW_OUTSTANDING_EXCEEDED');
-      this._escrowRedeemedByEpoch.set(ep, redeemedAfter);
+      this._escrowRedeemedTotal = redeemedAfter;
       this._latestEscrowEpoch = ep;
+      if (BigInt(currentTime) > this._escrowLastRedeemAt) this._escrowLastRedeemAt = BigInt(currentTime);
     }
 
     this._poolBalance -= BigInt(amount);
@@ -644,6 +649,7 @@ export class EBT {
     const blockNow = BigInt(now ?? exec);
     if (blockNow < BigInt(currentTime)) revert('timestamp cannot be in the future');
     if (blockNow < exec) revert('timestamp cannot be in the future');
+    if (BigInt(currentTime) <= this._lastReissueApprovedAt) revert('COUNCIL_ACTION_OUT_OF_ORDER');
     if (blockNow >= exec + TIME_SKEW) revert('STALE_TIMESTAMP');
     if (blockNow < this._lastReissueTime + TIME_SKEW + 3600n) revert('Reissue cooldown not elapsed');
 
@@ -672,6 +678,7 @@ export class EBT {
     });
     this.reissuanceCount += 1n;
     this._lastReissueTime = exec;
+    this._lastReissueApprovedAt = BigInt(currentTime);
   }
 }
 

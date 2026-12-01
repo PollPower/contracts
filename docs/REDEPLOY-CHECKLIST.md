@@ -135,17 +135,22 @@ EBT v8:
 - **manualReissue** gains `executedAt` (owner-signed, must be recent; drives
   the cooldown and is stored as `reissuedAt`). The owner digest changes, so
   owner-sign tooling must use the new build (`tooling/owner/owner-sign.mjs`).
-- **Escrow attestation semantics changed** (review 2026-11-29; the attestor
-  and its signed message are unchanged): redeem requires
-  trustFloat (KES) >= attestedOutstandingEbt x `_kesRedemptionRate`
-  (`SOLVENCY_GUARD_FAILED`), and the EBT redeemed against one attestation
-  epoch, all attestations of that epoch together, may not exceed its
-  attestedOutstandingEbt (`ESCROW_OUTSTANDING_EXCEEDED`; running total
-  `_escrowRedeemedByEpoch`, EBT, keyed on `attestationEpoch`). So the
-  attestor's outstanding figure must count every unredeemed EBT, and a fresh
-  attestation (new epoch) is needed once an epoch's outstanding is used up.
-  Also: `ESCROW_ATTESTATION_SUPERSEDED` (epoch below `_latestEscrowEpoch`),
-  `ESCROW_ATTESTATION_FUTURE`, and age measured against block time.
+- **Escrow attestation semantics changed** (review 2026-11-29, ultrareview
+  2026-12-01; the attestor and its signed message are unchanged): redeem
+  requires trustFloat (KES) >= attestedOutstandingEbt x `_kesRedemptionRate`
+  (`SOLVENCY_GUARD_FAILED`). EBT redeemed for KES is ONE running total across
+  epochs (`_escrowRedeemedTotal`), and total + amount may not exceed the
+  attestedOutstandingEbt of the attestation used (`ESCROW_OUTSTANDING_EXCEEDED`).
+  The total restarts at 0 only when a newer epoch is first used and that
+  epoch is at or after `_escrowLastRedeemAt` (the latest KES redemption
+  stamp) + `TIME_SKEW` (3600 s); otherwise it carries forward. So after
+  redemptions, a fresh snapshot frees the full outstanding only if its epoch
+  is an hour past the last redemption stamp; an earlier one still counts the
+  earlier redemptions. The attestor's outstanding figure must count every
+  unredeemed EBT, and its epoch must not be later than the newest block its
+  snapshot covers. Also: `ESCROW_ATTESTATION_SUPERSEDED` (epoch below
+  `_latestEscrowEpoch`), `ESCROW_ATTESTATION_FUTURE`, and age measured
+  against block time.
 - **Off-chain lane slices** (`remittanceMode != 1`) are excluded from
   `_totalSupply` and accrued per lane in `_offchainRemitAccrued`.
 - **settle takes no tariff input** (ultrareview #6(a)/#7): `scheduleId`,
@@ -173,15 +178,18 @@ EBT v8:
   tariff input any more: `settle({ fields, chipPubkeyHex, chipSigHex, hatSig })`. `CLASS_NOT_LIVE` is
   a configuration error (a chip bound to a class or schedule EBT does not have).
 - New ledger fields: `_rootSyncCount`, `_rootBySync`, `_syncOfRoot`,
-  `_escrowRedeemedByEpoch`, `_latestEscrowEpoch`, `_kesRedemptionRate`,
-  `_offchainRemitAccrued`, `_classRateMirror`, `_kesRateSetAt`,
-  `_escrowAttestorSetAt`.
+  `_escrowRedeemedTotal`, `_escrowLastRedeemAt`, `_latestEscrowEpoch`,
+  `_kesRedemptionRate`, `_offchainRemitAccrued`, `_classRateMirror`,
+  `_kesRateSetAt`, `_escrowAttestorSetAt`, `_lastReissueApprovedAt`.
 - **Council actions run in proposal order** (review 2026-11-29):
-  `setKesRedemptionRate`, `registerChip`, `revokeChip` and
-  `execMultisigOp` op 4 (setEscrowAttestor) refuse a `currentTime` at or
-  before the last applied one for that setting (`COUNCIL_ACTION_OUT_OF_ORDER`;
-  `_kesRateSetAt`, `ChipRecord.setAt`, `_escrowAttestorSetAt`). An
-  approved-but-unexecuted older action is dead once a newer one runs.
+  `setKesRedemptionRate`, `registerChip`, `revokeChip`,
+  `execMultisigOp` op 4 (setEscrowAttestor) and, since ultrareview
+  2026-12-01, `manualReissue` refuse a `currentTime` at or before the last
+  applied one for that action (`COUNCIL_ACTION_OUT_OF_ORDER`;
+  `_kesRateSetAt`, `ChipRecord.setAt`, `_escrowAttestorSetAt`,
+  `_lastReissueApprovedAt`). An approved-but-unexecuted older action is dead
+  once a newer one runs. For `manualReissue` this is separate from the
+  block-time cooldown, which does not order approvals.
 
 EBT v8 and TariffRegistry v1:
 

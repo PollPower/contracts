@@ -28,11 +28,11 @@ import path from 'node:path';
 import { BUILD, buildExists, loadContract, deploy, b32, hex, runtimePersistentHash, padTag } from '../parity/harness.mjs';
 import { signOwnerAction } from './owner-signer.mjs';
 import { settleWorld, SPLIT, T0, CLASS } from './settle-world.mjs';
+import { le32 } from '../../tooling/bytes.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8', 'fixture-dividend-caller'];
 const skip = need.every(buildExists) ? false : `builds missing: ${need.join(', ')} (ebt-v8 and multisig-v8 need --zk)`;
 
-const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 const MEMBER = { bytes: b32(0x77) };
 
 async function world() {

@@ -9,6 +9,7 @@
 // expected reason (the error code matched). Any other failure, or an accepted
 // transaction, fails the step.
 import * as RT from '@midnight-ntwrk/compact-runtime';
+import { le32, pad32 } from '../bytes.mjs';
 
 /** The DEVNET-GATE entries the `gate` stage records, in run order. */
 // DG-1c last: its rejected transaction leaves a DUST coin booked in the wallet until its TTL.
@@ -228,8 +229,6 @@ export function createGateRecorder({ log = (/** @type {string} */ s) => console.
   return { step, run, summary, failedIds, ok: () => failedIds().length === 0, get halted() { return halted; } };
 }
 
-const pad32 = (/** @type {string} */ s) => { const b = new Uint8Array(32); b.set(new TextEncoder().encode(s)); return b; };
-const le32 = (/** @type {bigint} */ n) => { const b = new Uint8Array(32); let x = n; for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 const V4 = new RT.CompactTypeVector(4, new RT.CompactTypeBytes(32));
 
 /** TariffRegistry's retuneNonceKey(operatorId, scheduleId) at `epoch`. */
@@ -320,21 +319,26 @@ export async function laneGates(ops, g, cfg) {
  * @typedef {object} EscrowOps
  * @property {(rate: bigint) => Promise<void>} setKesRate   council setKesRedemptionRate
  * @property {() => Promise<bigint>} epochNow   a fresh attestation epoch (strictly later than the last, not ahead of block time)
+ * @property {(() => Promise<bigint>)} [epochAfterQuiet]  an epoch at least TIME_SKEW after the last redemption stamp (harness only: needs an hour of block time)
  * @property {(amount: bigint, att: { float: bigint, outstanding: bigint, epoch: bigint }) => Promise<any>} redeemKes  a KES redeem with the attestor's signature over `att`
  * @property {() => Promise<bigint>} redeemed   EBT _totalRedeemed
- * @property {(epoch: bigint) => Promise<bigint>} epochTotal  _escrowRedeemedByEpoch[epoch] (0 if absent)
+ * @property {() => Promise<bigint>} escrowTotal  EBT _escrowRedeemedTotal
  * @property {() => Promise<bigint>} lastRate   the last RedemptionEntry.kesRate
  */
 
 /**
- * DG-8: KES redemptions against one escrow attestation epoch.
+ * DG-8: KES redemptions against escrow attestation snapshots. One running
+ * total across epochs (ultrareview 2026-12-01 #4): a newer snapshot taken
+ * within TIME_SKEW of the last redemption carries the total forward; only one
+ * at least TIME_SKEW after it restarts it.
  * @param {EscrowOps} ops
  * @param {ReturnType<typeof createGateRecorder>} g
- * @param {{ rate: bigint, outstanding: bigint, step: bigint }} cfg  outstanding > 2 x step
+ * @param {{ rate: bigint, outstanding: bigint, step: bigint }} cfg  outstanding > 4 x step
  */
 export async function escrowGate(ops, g, cfg) {
   await g.run('DG-8', async () => {
     const { rate: R, outstanding: O, step: a } = cfg;
+    if (!(O > 4n * a)) throw new Error('DG-8 needs outstanding > 4 x step');
     const e0 = await ops.epochNow();
     let r = await expectRefusal(() => ops.redeemKes(a, { float: O * R, outstanding: O, epoch: e0 }), 'KES_RATE_NOT_SET');
     g.step('DG-8', 'a KES redemption before the council rate is refused KES_RATE_NOT_SET', r.ok, r.why);
@@ -345,24 +349,41 @@ export async function escrowGate(ops, g, cfg) {
       const before = big(await ops.redeemed());
       await ops.redeemKes(a, att1);
       const d = big(await ops.redeemed()) - before;
-      const tot = big(await ops.epochTotal(E1));
+      const tot = big(await ops.escrowTotal());
       const kr = big(await ops.lastRate());
       g.step('DG-8', `redemption ${i} of ${a} against epoch 1 lands (within its outstanding ${O})`, d === a && tot === a * i && kr === R,
-        `redeemed +${d}, epoch total ${tot}, priced at ${kr} KES/EBT`);
+        `redeemed +${d}, running total ${tot}, priced at ${kr} KES/EBT`);
     }
-    const before = big(await ops.redeemed());
-    r = await expectRefusal(() => ops.redeemKes(a, att1), 'ESCROW_OUTSTANDING_EXCEEDED');
-    g.step('DG-8', `a third ${a} against the same epoch is refused ESCROW_OUTSTANDING_EXCEEDED`, r.ok && big(await ops.redeemed()) === before, r.why);
+    let before = big(await ops.redeemed());
+    r = await expectRefusal(() => ops.redeemKes(O - 2n * a + 1n, att1), 'ESCROW_OUTSTANDING_EXCEEDED');
+    g.step('DG-8', `${O - 2n * a + 1n} more against the same epoch is refused ESCROW_OUTSTANDING_EXCEEDED`, r.ok && big(await ops.redeemed()) === before, r.why);
     r = await expectRefusal(() => ops.redeemKes(1n, { ...att1, float: O * R - 1n }), 'SOLVENCY_GUARD_FAILED');
     g.step('DG-8', 'a float one KES short of outstanding x rate is refused SOLVENCY_GUARD_FAILED', r.ok, r.why);
+    // Next snapshot, taken within TIME_SKEW of the last redemption: the 2a
+    // already redeemed may not be in it, so they still count.
     const E2 = await ops.epochNow();
     const O2 = O - 2n * a;
-    const b2 = big(await ops.redeemed());
-    await ops.redeemKes(O2, { float: O2 * R, outstanding: O2, epoch: E2 });
-    const d2 = big(await ops.redeemed()) - b2;
-    const t2 = big(await ops.epochTotal(E2));
-    g.step('DG-8', `the next snapshot (new epoch, outstanding ${O2}) redeems again`, d2 === O2 && t2 === O2, `redeemed +${d2}, epoch 2 total ${t2}`);
+    const att2 = { float: O2 * R, outstanding: O2, epoch: E2 };
+    before = big(await ops.redeemed());
+    r = await expectRefusal(() => ops.redeemKes(O2 - 2n * a + 1n, att2), 'ESCROW_OUTSTANDING_EXCEEDED');
+    g.step('DG-8', `a new epoch within TIME_SKEW of the last redemption carries the total: ${O2 - 2n * a + 1n} refused ESCROW_OUTSTANDING_EXCEEDED`,
+      r.ok && big(await ops.redeemed()) === before, r.why);
+    await ops.redeemKes(O2 - 2n * a, att2);
+    const d2 = big(await ops.redeemed()) - before;
+    const t2 = big(await ops.escrowTotal());
+    g.step('DG-8', `the carried total leaves ${O2 - 2n * a} of epoch 2's outstanding ${O2}: that lands`, d2 === O2 - 2n * a && t2 === O2,
+      `redeemed +${d2}, running total ${t2}`);
     r = await expectRefusal(() => ops.redeemKes(1n, att1), 'ESCROW_ATTESTATION_SUPERSEDED');
     g.step('DG-8', 'the older epoch can no longer be used (ESCROW_ATTESTATION_SUPERSEDED)', r.ok, r.why);
+    if (ops.epochAfterQuiet) {
+      const E3 = await ops.epochAfterQuiet();
+      const O3 = O2 - (O2 - 2n * a);
+      const b3 = big(await ops.redeemed());
+      await ops.redeemKes(O3, { float: O3 * R, outstanding: O3, epoch: E3 });
+      const d3 = big(await ops.redeemed()) - b3;
+      const t3 = big(await ops.escrowTotal());
+      g.step('DG-8', `a snapshot TIME_SKEW after the last redemption restarts the total: all ${O3} outstanding redeems`, d3 === O3 && t3 === O3,
+        `redeemed +${d3}, running total ${t3}`);
+    }
   });
 }

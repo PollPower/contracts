@@ -192,10 +192,10 @@ test('DGL-10 (negative): the escrow gate fails when redeem never refuses', async
   const ops = {
     setKesRate: async () => {}, epochNow: (() => { let t = 100n; return async () => (t += 10n); })(),
     redeemKes: async (/** @type {bigint} */ a) => { redeemed += a; },
-    redeemed: async () => redeemed, epochTotal: async () => 0n, lastRate: async () => 2n,
+    redeemed: async () => redeemed, escrowTotal: async () => 0n, lastRate: async () => 2n,
   };
   const g = createGateRecorder({ log: () => {} });
-  await escrowGate(ops, g, { rate: 2n, outstanding: 250n, step: 100n });
+  await escrowGate(ops, g, { rate: 2n, outstanding: 250n, step: 50n });
   assert.equal(g.summary()['DG-8'].result, 'fail');
 });
 

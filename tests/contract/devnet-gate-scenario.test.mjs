@@ -101,24 +101,26 @@ async function harnessEscrowOps() {
   const ops = {
     async setKesRate(/** @type {bigint} */ rate) { await w.setKesRate(rate, clock); },
     async epochNow() { clock += 10n; w.ebt.setTime(clock + 5n); return clock; },
+    async epochAfterQuiet() { clock += 3600n; w.ebt.setTime(clock + 5n); return clock; },
     async redeemKes(/** @type {bigint} */ amount, /** @type {any} */ a) {
       const sig = signMessage(P.escrowMessage(w.ebt.addressBytes, a.float, a.outstanding, a.epoch), w.keys.escrow.sk);
       await w.ebt.call('redeem', amount, b32(0x51), b32(0x52), 0n, TP, a.float, a.outstanding, a.epoch, sig, clock);
     },
     async redeemed() { return w.ebt.ledger()._totalRedeemed; },
-    async epochTotal(/** @type {bigint} */ ep) { const m = w.ebt.ledger()._escrowRedeemedByEpoch; return m.member(ep) ? m.lookup(ep) : 0n; },
+    async escrowTotal() { return w.ebt.ledger()._escrowRedeemedTotal; },
     async lastRate() { const L = w.ebt.ledger(); return L._redemptionLog.lookup(L._redemptionCount - 1n).kesRate; },
   };
   return { w, ops };
 }
 
-test('DGS-3: escrow gate DG-8 passes on the harness (per-epoch cap, solvency, new epoch, no going back)', { skip }, async () => {
+test('DGS-3: escrow gate DG-8 passes on the harness (cap, solvency, carried total, no going back, clean restart)', { skip }, async () => {
   const { ops } = await harnessEscrowOps();
   const g = createGateRecorder({ log: () => {} });
-  await escrowGate(ops, g, { rate: 2n, outstanding: 250n, step: 100n });
+  await escrowGate(ops, g, { rate: 2n, outstanding: 250n, step: 50n });
   const s = g.summary()['DG-8'];
   assert.equal(s.result, 'pass', JSON.stringify(s.steps));
-  assert.ok(s.steps.length >= 7);
+  assert.ok(s.steps.length >= 9);
+  assert.ok(s.steps.some((x) => /restarts the total/.test(JSON.stringify(x))), 'the clean-restart step ran');
 });
 
 test('DGS-5: ebtTokenTypeHex is the token redeem takes (DG-1 expects the wallet to lack exactly this)', { skip }, async () => {

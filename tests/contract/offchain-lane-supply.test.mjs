@@ -18,11 +18,11 @@ import { settleWorld, CLASS, T0, charterProof } from './settle-world.mjs';
 import { signSettle, chipHwId, sessionFrom16 } from './hat-signer.mjs';
 import { planSettleArgs } from '../../tooling/settle/settle-plan.mjs';
 import { registerLaneActionHash, findLane } from '../../tooling/tariff/lane.mjs';
+import { le32 } from '../../tooling/bytes.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
 const skip = need.every(buildExists) ? false : `builds missing: ${need.join(', ')}`;
 const b32 = (x) => new Uint8Array(32).fill(x);
-const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 
 // Two lanes: 300 bps on-chain remit (mode 1) and 200 bps off-chain remit (mode 0).
 const SPLIT = { producerShareBps: 5500n, ldShareBps: 1000n, opsShareBps: 2000n, daoShareBps: 500n, operatorMarginBps: 500n, statutoryTotalBps: 500n };
@@ -110,20 +110,20 @@ test('LN-8-4: reconciliation agrees with _offchainRemitAccrued on the real contr
   const { laneAccrual, reconcileWithChain } = await import('../../tooling/tariff/lane-remittance.mjs');
   const { w, offChain } = await world();
   const events = [];
-  let bps;
   for (const [amount, n] of [[10_000n, 1], [5_000n, 2]]) {
     const args = settleArgs(w, amount, n);
     await w.ebt.call('settle', ...args);
-    events.push({ id: n, amount });
-    // The plan's order: [producer, ops, ld, dao] at 16..19, lanes by slot (leviedBy at 13).
+    // Each event as its settle ran (ultrareview 2026-12-01 #2): the plan's
+    // order is [producer, ops, ld, dao] at 16..19, lanes by slot (leviedBy at 13).
     const slots = args[13].map((lb, i) => ({ lb, i })).filter(({ lb }) => lb[0] !== 0);
-    bps = { producer: args[16], ops: args[17], ld: args[18], dao: args[19],
-      lanes: slots.map(({ lb }) => (lb[0] === 0x71 ? 300n : 200n)), index: slots.findIndex(({ lb }) => lb[0] === 0x81) };
+    const bps = { producer: args[16], ops: args[17], ld: args[18], dao: args[19],
+      lanes: slots.map(({ lb }) => (lb[0] === 0x71 ? 300n : 200n)) };
+    events.push({ id: n, amount, bps, laneIndex: slots.findIndex(({ lb }) => lb[0] === 0x81), remittanceMode: offChain.remittanceMode });
   }
-  const accrued = laneAccrual({ events, bps, laneIndex: bps.index });
-  const r = reconcileWithChain({ ledger: w.ebt.ledger(), lane: offChain, laneKey: laneKey(offChain), accrued, records: [] });
+  const accrued = laneAccrual({ events });
+  const r = reconcileWithChain({ ledger: w.ebt.ledger(), laneKey: laneKey(offChain), accrued, records: [] });
   assert.equal(r.onChain, 300n);
   assert.equal(r.outstanding, 300n);
-  const partial = laneAccrual({ events: events.slice(1), bps, laneIndex: bps.index });
-  assert.throws(() => reconcileWithChain({ ledger: w.ebt.ledger(), lane: offChain, laneKey: laneKey(offChain), accrued: partial, records: [] }), /ACCRUAL_MISMATCH/);
+  const partial = laneAccrual({ events: events.slice(1) });
+  assert.throws(() => reconcileWithChain({ ledger: w.ebt.ledger(), laneKey: laneKey(offChain), accrued: partial, records: [] }), /ACCRUAL_MISMATCH/);
 });

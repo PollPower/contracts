@@ -79,8 +79,9 @@ test('T09d an attestation older than one already used is refused', () => {
   assertReverts(() => redeemKes(sc, tp, older), 'ESCROW_ATTESTATION_SUPERSEDED');
 });
 
-// Review 2026-11-29 (#1): EBT redeemed per attestation epoch never exceeds its
-// attested outstanding, and attestations sharing an epoch share the total.
+// Review 2026-11-29 (#1), ultrareview 2026-12-01 (#4): EBT redeemed since the
+// last clean snapshot never exceeds the attested outstanding; attestations
+// sharing an epoch share the total.
 test('T09e one attestation epoch never redeems more EBT than it attested outstanding', () => {
   const sc = buildScenario();
   sc.ebt.settle(buildSettleArgs(sc));
@@ -91,5 +92,18 @@ test('T09e one attestation epoch never redeems more EBT than it attested outstan
   assertReverts(() => redeemKes(sc, tp, a), 'ESCROW_OUTSTANDING_EXCEEDED');
   const b = { ...a, attestedTrustFloat: 2n * 10n ** 9n };            // same epoch, other float
   assertReverts(() => redeemKes(sc, tp, b), 'ESCROW_OUTSTANDING_EXCEEDED');
-  assert.equal(sc.ebt._escrowRedeemedByEpoch.get(2_000_000n), 100n);
+  assert.equal(sc.ebt._escrowRedeemedTotal, 100n);
+});
+
+// Ultrareview 2026-12-01 (#4): the reviewer's overlap, on the model.
+test('T09f redemptions under an older epoch after a newer snapshot count against it', () => {
+  const sc = buildScenario();
+  sc.ebt.settle(buildSettleArgs(sc));
+  sc.ebt.setKesRedemptionRate({ rate: 1n });
+  const tp = { scheduleId: sc.scheduleId, classPath: sc.classPath, epoch: 2n, fiatValueAtMint: 100n };
+  const a1 = { attestedOutstandingEbt: 150n, attestationEpoch: 2_000_000n, attestedTrustFloat: 10n ** 9n, now: 2_000_065n };
+  const a2 = { ...a1, attestationEpoch: 2_000_060n };
+  redeemKes(sc, tp, a1);                                              // 100 under E1
+  assertReverts(() => redeemKes(sc, tp, a2), 'ESCROW_OUTSTANDING_EXCEEDED');
+  assert.equal(sc.ebt._escrowRedeemedTotal, 100n);
 });

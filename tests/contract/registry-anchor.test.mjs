@@ -16,6 +16,7 @@ import { newOwnerKey } from './owner-signer.mjs';
 import { newMachineKey } from './machine-signer.mjs';
 import { planSettleArgs } from '../../tooling/settle/settle-plan.mjs';
 import { registerLaneActionHash, findLane } from '../../tooling/tariff/lane.mjs';
+import { le32 } from '../../tooling/bytes.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8', 'fixture-registry-anchor'];
 const skip = need.every(buildExists) ? false : `builds missing: ${need.join(', ')}`;
@@ -30,7 +31,6 @@ const laneFor = (w, o = {}) => ({
 const laneArgs = (l) => [l.scheduleId, l.laneKindByte, l.leviedBy, l.bpsShare, l.remitAddress, l.basis,
   l.applicabilityHash, l.statuteRefHash, l.effectiveEpoch, l.remittanceMode];
 
-const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; i < 32; i++) { b[i] = Number(x & 0xffn); x >>= 8n; } return b; };
 /** TariffRegistry's lane payload hash (laneActionPayloadHash), for forging entries. */
 const lanePayload = (kind, r) => runtimePersistentHash([
   padTag('pp:tariff:v1:actionPayload'), le32(kind), r.scheduleId, le32(r.laneKindByte), r.leviedBy, le32(r.bpsShare),

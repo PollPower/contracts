@@ -345,6 +345,11 @@ export ledger producerAttestations: Map<Bytes<32>, AttestationStatus>;
 export ledger reissuanceCount: Counter;
 export ledger reissuanceLog: Map<Uint<64>, ReissuanceEntry>;
 export ledger _lastReissueTime: Uint<64>;
+// Ultrareview 2026-12-01 (#1): the council proposal time (currentTime) of the
+// reissue last applied; an older or equal approved reissue is refused
+// (COUNCIL_ACTION_OUT_OF_ORDER), so a superseded approval is dead once a newer
+// one runs. The block-time cooldown (_lastReissueTime) does not do this.
+export ledger _lastReissueApprovedAt: Uint<64>;
 
 export ledger _redemptionCount: Counter;
 export ledger _redemptionLog: Map<Uint<64>, RedemptionEntry>;
@@ -390,11 +395,17 @@ export ledger _escrowAttestorPubkey: JubjubPoint;   // WI16-C-1c
 // Review 2026-11-29 (#2): the council proposal time of the attestor rotation
 // last applied; an older approved rotation is refused (COUNCIL_ACTION_OUT_OF_ORDER).
 export ledger _escrowAttestorSetAt: Uint<64>;
-// Ultrareview #3, review 2026-11-29 (#1): EBT redeemed so far against each
-// escrow attestation epoch (attestationEpoch -> running total, EBT base units).
-// Keyed on the epoch alone: every attestation of one epoch shares it, and it
-// never exceeds that epoch's attested outstanding EBT.
-export ledger _escrowRedeemedByEpoch: Map<Uint<64>, Uint<128>>;
+// Ultrareview #3, review 2026-11-29 (#1), ultrareview 2026-12-01 (#4): EBT
+// redeemed for KES since the last snapshot that provably includes every
+// redemption counted (EBT base units). ONE total across epochs: a per-epoch
+// total missed redemptions landing under an older epoch after a newer
+// snapshot. Never exceeds the attested outstanding EBT of the epoch in use.
+export ledger _escrowRedeemedTotal: Uint<128>;
+// The latest currentTime of any KES redemption (a max, not the last one to
+// land). Each landed before block time _escrowLastRedeemAt + TIME_SKEW(), so a
+// snapshot epoch at or after that includes all of them; only such an epoch
+// restarts _escrowRedeemedTotal.
+export ledger _escrowLastRedeemAt: Uint<64>;
 // Garrett 2026-11-29: the newest attestationEpoch accepted; an older attestation
 // is refused once a newer one has been used (ESCROW_ATTESTATION_SUPERSEDED).
 export ledger _latestEscrowEpoch: Uint<64>;
@@ -800,6 +811,7 @@ constructor(
   _daoRecipient = disclose(daoRecipient);
 
   _lastReissueTime = 0 as Uint<64>;
+  _lastReissueApprovedAt = 0 as Uint<64>;
   _livingDividendAddress = none<ContractAddress>();
 
   // vNext trust anchors. Fix #5: the root mirror starts empty (nothing is
@@ -1621,20 +1633,29 @@ export circuit redeem(
     // Review 2026-11-29 (#1, Garrett: option 1): attestedOutstandingEbt is EBT
     // and the float is KES. The float must cover every outstanding EBT at the
     // council rate (the coins redeemed here are part of what was outstanding,
-    // so nothing is added on top), and the EBT redeemed against one
-    // attestation epoch never exceeds its attested outstanding. The running
-    // total is keyed on the epoch alone, so attestations sharing an epoch
-    // cannot each start with fresh headroom.
+    // so nothing is added on top).
     const owedKes = ((disclose(attestedOutstandingEbt) as Field) * (rate as Field)) as Uint<128>;
     assert(disclose(attestedTrustFloat) >= owedKes, "SOLVENCY_GUARD_FAILED");
+    // Ultrareview 2026-12-01 (#4): EBT redeemed since the snapshot in use
+    // never exceeds its attested outstanding. One running total across
+    // epochs. It restarts only when a newer epoch is first used AND that
+    // epoch is at or after _escrowLastRedeemAt + TIME_SKEW(): every
+    // redemption counted so far landed before block time
+    // _escrowLastRedeemAt + TIME_SKEW() (requireRecent), so the snapshot
+    // already excludes it. Otherwise the total carries forward; some
+    // redemptions may then count twice (conservative, never short).
     const ep = disclose(attestationEpoch);
-    const redeemedSoFar = _escrowRedeemedByEpoch.member(ep)
-      ? _escrowRedeemedByEpoch.lookup(ep)
-      : 0 as Uint<128>;
+    const snapshotIsClean = ep > _latestEscrowEpoch &&
+      ep >= (_escrowLastRedeemAt + TIME_SKEW()) as Uint<64>;
+    const redeemedSoFar = snapshotIsClean ? 0 as Uint<128> : _escrowRedeemedTotal;
     const redeemedAfter = (redeemedSoFar + disclose(amount)) as Uint<128>;
     assert(redeemedAfter <= disclose(attestedOutstandingEbt), "ESCROW_OUTSTANDING_EXCEEDED");
-    _escrowRedeemedByEpoch.insert(ep, redeemedAfter);
+    _escrowRedeemedTotal = redeemedAfter;
     _latestEscrowEpoch = ep;
+    const stamp = disclose(currentTime);
+    if (stamp > _escrowLastRedeemAt) {
+      _escrowLastRedeemAt = stamp;
+    }
   }
 
   // 6. RETIRE: the received tokens stay locked here; out of circulation.
@@ -1681,6 +1702,9 @@ export circuit manualReissue(
   assert(amount <= 1000000 as Uint<128>, "Exceeds max reissue per call");
 
   assert(disclose(blockTimeGte(disclose(currentTime))), "timestamp cannot be in the future");
+  // Ultrareview 2026-12-01 (#1): approvals apply in proposal order, as for
+  // every other council action; a superseded approval never runs.
+  assert(disclose(currentTime) > _lastReissueApprovedAt, "COUNCIL_ACTION_OUT_OF_ORDER");
   requireRecent(executedAt);
   // Ultrareview #3: cooldown in BLOCK time from the latest real time the last
   // reissue can have had (_lastReissueTime + TIME_SKEW), so backdating cannot
@@ -1724,4 +1748,5 @@ export circuit manualReissue(
   reissuanceLog.insert(disclose(seq), disclose(entry));
   reissuanceCount.increment(1);
   _lastReissueTime = disclose(executedAt);
+  _lastReissueApprovedAt = disclose(currentTime);
 }

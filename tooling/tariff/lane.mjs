@@ -10,17 +10,9 @@
 // has no pure circuit for it; tests/contract/statutory-lane.test.mjs pins this
 // against the compiled registry (a hash over any other field is refused).
 import * as RT from '@midnight-ntwrk/compact-runtime';
+import { bytes32, bytesToHex, eqBytes, le32, pad32 } from '../bytes.mjs';
 
 const V14 = new RT.CompactTypeVector(14, new RT.CompactTypeBytes(32));
-const pad32 = (/** @type {string} */ s) => { const b = new Uint8Array(32); b.set(new TextEncoder().encode(s)); return b; };
-const le32 = (/** @type {bigint | number} */ n) => {
-  const b = new Uint8Array(32);
-  let x = BigInt(n);
-  if (x < 0n) throw new Error('negative integer');
-  for (let i = 0; x > 0n; i++, x >>= 8n) { if (i >= 32) throw new Error('integer exceeds 32 bytes'); b[i] = Number(x & 0xffn); }
-  return b;
-};
-const bytes32 = (/** @type {Uint8Array} */ b, /** @type {string} */ n) => { if (!(b instanceof Uint8Array) || b.length !== 32) throw new Error(`${n} must be 32 bytes`); return b; };
 
 /**
  * @typedef {{ scheduleId: Uint8Array, laneKindByte: bigint, leviedBy: Uint8Array, bpsShare: bigint,
@@ -45,9 +37,8 @@ export const registerLaneArgs = (/** @type {LaneInput} */ l) => [l.scheduleId, l
 
 /** The registry's LaneRecord for (scheduleId, leviedBy, kind), or throws. */
 export function findLane(/** @type {any} */ trLedger, /** @type {Uint8Array} */ scheduleId, /** @type {Uint8Array} */ leviedBy, /** @type {bigint} */ kind) {
-  const eq = (/** @type {Uint8Array} */ a, /** @type {Uint8Array} */ b) => Buffer.from(a).equals(Buffer.from(b));
   for (const [, r] of trLedger._registeredLanes) {
-    if (eq(r.scheduleId, scheduleId) && eq(r.leviedBy, leviedBy) && BigInt(r.laneKindByte) === BigInt(kind)) return r;
+    if (eqBytes(r.scheduleId, scheduleId) && eqBytes(r.leviedBy, leviedBy) && BigInt(r.laneKindByte) === BigInt(kind)) return r;
   }
   throw new Error('lane not registered in the TariffRegistry');
 }
@@ -62,6 +53,5 @@ export function findLane(/** @type {any} */ trLedger, /** @type {Uint8Array} */ 
 export function assertPollPowerRemit(/** @type {LaneInput} */ l, /** @type {Uint8Array[]} */ statutoryAccounts) {
   if (!statutoryAccounts.length) throw new Error('no PollPower statutory accounts configured');
   if (BigInt(l.remittanceMode) !== 1n) throw new Error('statutory lanes must use remittanceMode 1 (minted on chain to the PollPower statutory account)');
-  const hex = (/** @type {Uint8Array} */ b) => Buffer.from(b).toString('hex');
-  if (!statutoryAccounts.some((a) => hex(a) === hex(l.remitAddress))) throw new Error(`remit address ${hex(l.remitAddress)} is not a PollPower statutory account`);
+  if (!statutoryAccounts.some((a) => bytesToHex(a) === bytesToHex(l.remitAddress))) throw new Error(`remit address ${bytesToHex(l.remitAddress)} is not a PollPower statutory account`);
 }

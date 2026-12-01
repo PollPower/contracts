@@ -19,12 +19,12 @@ import { createUnprovenCallTx, submitTx } from '@midnight-ntwrk/midnight-js-cont
 import { SerializedContractState } from '@midnight-ntwrk/midnight-js-types';
 import { ContractState, ContractOperation } from '@midnight-ntwrk/compact-runtime';
 import { deploy, compiled, liveState, buildDir } from './network.mjs';
+import { hexToBytes as hex } from '../bytes.mjs';
 
 // A witness-free view circuit of the full EBT that is not in the ceremony set:
 // it runs locally without preconditions, so only the missing key can stop it.
 export const SD2_CIRCUIT = 'getRegistryActionLogHeadSeq';
 
-const hex = (/** @type {string} */ h) => Uint8Array.from(Buffer.from(h.replace(/^0x/, ''), 'hex'));
 
 /** Text of an error and its causes. */
 export const errorText = (/** @type {any} */ e) => {

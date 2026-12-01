@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url';
 import * as RT from '@midnight-ntwrk/compact-runtime';
 import { CompiledContract } from '@midnight-ntwrk/compact-js';
 import { findDeployedContract } from '@midnight-ntwrk/midnight-js-contracts';
+import { eqBytes as eq, pad32 } from '../bytes.mjs';
 
 const MSG = new RT.CompactTypeVector(1, RT.CompactTypeField);
 const HEX32 = /^[0-9a-fA-F]{64}$/;
@@ -35,8 +36,6 @@ const fe = (/** @type {any} */ s, /** @type {string} */ name) => {
   if (!FIELD.test(String(s))) throw new Error(`${name} must be a decimal field element`);
   return BigInt(s);
 };
-const pad32 = (/** @type {string} */ s) => { const b = new Uint8Array(32); b.set(new TextEncoder().encode(s)); return b; };
-const eq = (/** @type {Uint8Array} */ a, /** @type {Uint8Array} */ b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export const MEMBER_ACTIONS = /** @type {const} */ (['claim', 'touchLiveness', 'requestPayoutChange', 'cancelPayoutChange']);
 

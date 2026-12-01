@@ -26,6 +26,7 @@ import { garbageSignature } from './owner-signer.mjs';
 import { newMachineKey, signMessage } from './machine-signer.mjs';
 import { settleWorld, T0 } from './settle-world.mjs';
 import { restoreEventValue, payloadWords } from '../../tooling/events/event-codec.mjs';
+import { leToBigint as le } from '../../tooling/bytes.mjs';
 
 const NAME = 'living-dividend-v3';
 const need = [NAME, 'ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
@@ -78,7 +79,6 @@ async function setup({ bind = true } = {}) {
   });
   return Object.assign(w, { mod, P, ld, deployLd, newMember, register, nonce, sign, claim, touch, member, events });
 }
-const le = (b) => { let x = 0n; for (let i = b.length - 1; i >= 0; i--) x = (x << 8n) | BigInt(b[i]); return x; };
 
 // ------------------------------------------------------------ structure ---
 

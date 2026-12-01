@@ -54,12 +54,12 @@ import { parsePublicKey, parseSignature, nobleVerify, normalizeS } from '../tang
 import { channelsFromEnv, demoLabelledSink } from '../watcher/alert-channels.mjs';
 import { webhookSink } from '../watcher/settle-watcher-loop.mjs';
 import readline from 'node:readline';
+import { hexToBytes, le32 } from '../bytes.mjs';
 
 const big = (/** @type {Uint8Array} */ b) => b.reduce((a, x) => (a << 8n) | BigInt(x), 0n);
 const label = (/** @type {string} */ s) => new Uint8Array(createHash('sha256').update(`pollpower wi16 devnet ${s} (test key, not a secret)`).digest());
 // Devnet council keys: marked (x starts 0xDE7E) and hard-blocked off-devnet.
 const COUNCIL = [0, 1, 2].map(devnetCouncilKey);
-const hexToBytes = (/** @type {string} */ h) => Uint8Array.from(Buffer.from(h.replace(/^0x/, ''), 'hex'));
 
 // Recorded-demo mode (Garrett, 2026-11-24): council slot 0 is a REAL Tangem
 // ring (public key from the off-chain council keys file, DEVNET_RING_KEYS;
@@ -339,7 +339,6 @@ async function registerStatutoryLane(dn) {
 }
 
 /** 32-byte little-endian, as (x as Field) as Bytes<32>. */
-const le32 = (/** @type {bigint} */ n) => { const b = new Uint8Array(32); let x = n; for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 
 /** Council-approved advanceEpoch to currentEpoch + 1 (same rate, same governance root). */
 async function advanceEpochNow(dn) {
@@ -1242,10 +1241,12 @@ const STAGES = {
         await waitFor('the wallet balance', async () => (await walletEbt(dn)) <= w0 - amount, 180_000).catch(() => {});
       },
       async redeemed() { return BigInt((await eL())._totalRedeemed); },
-      async epochTotal(/** @type {bigint} */ ep) { const m = (await eL())._escrowRedeemedByEpoch; return m.member(ep) ? BigInt(m.lookup(ep)) : 0n; },
+      async escrowTotal() { return BigInt((await eL())._escrowRedeemedTotal); },
       async lastRate() { const L = await eL(); return BigInt(L._redemptionLog.lookup(BigInt(L._redemptionCount) - 1n).kesRate); },
     };
-    await escrowGate(escrowOps, GATE, { rate: 2n, outstanding: 250n, step: 100n });
+    // No epochAfterQuiet on the devnet (it needs an hour without KES
+    // redemptions); the clean restart runs on the harness (DGS-3).
+    await escrowGate(escrowOps, GATE, { rate: 2n, outstanding: 250n, step: 50n });
     // DG-1b over all redemptions: every redeemed EBT is locked in EBT.
     if (!GATE.halted) {
       const c = await contractEbt(dn);

@@ -34,7 +34,7 @@ uses the devnet attestor key, not the attestor service.
 | DG-6 | **Ceremony deploys and finalize** | Each deploy fits one transaction under the 60% single-tx ceiling, measured on the LANDED transactions (`tooling/deploy/block-weight.mjs`; see "DG-6 measurements" below): the ceremony TariffRegistry deploy includes `settleView` (50.4%); `checkFinalized` passes for all four contracts against the deployed builds. **Passed 2026-12-01** (ceremony dry run, `preprod-ceremony.mjs --devnet-dry-run`, builds of `cb9171d`). | Deploy weight is only real on chain. |
 | DG-3b | **settle after a retune not yet re-mirrored** | Refused `CLASS_MIRROR_STALE`; after `mirrorClassStatutoryTotal` for the retune, the next settle lands. | `settleView`'s `classSeq` read live, with real proofs. |
 | DG-7 | **Council KES rate, then a KES redemption** | Before `setKesRedemptionRate`: `KES_RATE_NOT_SET`. After a 2-of-3 approval and the call: the redemption is priced at the rate (`RedemptionEntry.kesRate`). | Council approvals and the escrow attestation from the real services. |
-| DG-8 | **KES redemptions against one escrow attestation epoch** | With the real attestor's snapshot (float, outstanding EBT): redemptions land while their EBT total stays within the attested outstanding, then `ESCROW_OUTSTANDING_EXCEEDED`; the next snapshot (new epoch) redeems again. The float covers outstanding x rate. | The attestor service's outstanding figure must count every unredeemed EBT. |
+| DG-8 | **KES redemptions against escrow attestation snapshots** | With the real attestor's snapshot (float, outstanding EBT): redemptions land while the running total (`_escrowRedeemedTotal`, one across epochs) stays within the attested outstanding, then `ESCROW_OUTSTANDING_EXCEEDED`. The float covers outstanding x rate. A new snapshot within `TIME_SKEW` of the last redemption carries the total forward (refused past outstanding minus the carried total, lands up to it). The older epoch is then `ESCROW_ATTESTATION_SUPERSEDED`. The clean restart (snapshot at least `TIME_SKEW` after the last redemption stamp) needs an hour of block time with no KES redemption, so it runs on the harness only (DGS-3). | The attestor service's outstanding figure must count every unredeemed EBT. |
 
 ## DG-6 measurements (2026-12-01)
 
@@ -52,6 +52,21 @@ single transaction.
 | Living Dividend v3 | 23,153 B, 47.4% | 12.6 pts | 23,150 B, 47.4% |
 
 Verifier-key inserts and the lock update: 3.4% to 5.3% each, the same on both.
+
+**Re-measured offline after the ultrareview 2026-12-01 fixes (to be confirmed on
+the next devnet pass).** EBT gains `_lastReissueApprovedAt`, `_escrowRedeemedTotal`
+and `_escrowLastRedeemAt` and drops `_escrowRedeemedByEpoch`. The initial state
+grows from 1,348 to 1,358 B. Priced with the constructor-initialized state
+(the estimator alone uses an empty one), the EBT ceremony deploy goes from
+42.3% to 43.3% of block `bytesWritten`. The 42.3% matches the landed 42.8%
+within 0.5 pts, so expect about 43.8% landed, 16 pts below 60%.
+
+- **Keys:** the 7 ceremony verifier keys and the `redeem` / `manualReissue`
+  keys are still 2,313 B each, so each insert stays at 4.9%. The new ceremony
+  keys are byte-identical to the full build's.
+- **TariffRegistry:** unchanged. Its source did not change, and the rebuilt
+  ceremony keys are byte-identical to the full build and to the keys
+  measured above.
 
 - **Accepted (Garrett, 2026-12-01):** the TariffRegistry deploy at 50.4%,
   `settleView` kept in the deploy. Precedent: the Council deploy landed on

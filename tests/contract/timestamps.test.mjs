@@ -11,9 +11,10 @@
 //   * every such currentTime must also be recent: blockTimeLt(t + TIME_SKEW());
 //   * escrow-attestation freshness is checked against BLOCK time
 //     (blockTimeLt(attestationEpoch + tolerance)), and the EBT redeemed
-//     against each attestation epoch accumulates (_escrowRedeemedByEpoch,
-//     review 2026-11-29: in EBT, keyed on the epoch alone, capped at the
-//     attested outstanding; the float covers outstanding x rate, see
+//     since the last clean snapshot accumulates (_escrowRedeemedTotal; review
+//     2026-11-29 and ultrareview 2026-12-01: in EBT, one total across epochs,
+//     reset only by a snapshot provably after the last redemption, capped at
+//     the attested outstanding; the float covers outstanding x rate, see
 //     escrow-units.test.mjs), so one attestation serves many redemptions but
 //     never more than it attested;
 //   * TIME_SKEW() covers the time between fixing currentTime and inclusion,
@@ -96,6 +97,52 @@ test('TS-M4: a council approval given hours before execution still executes', { 
   assert.equal(w.ebt.ledger().reissuanceCount, 1n);
 });
 
+// Ultrareview 2026-12-01 (#1): the block-time cooldown no longer ties the
+// approval time to the last reissue, so an approved-but-superseded reissue
+// stayed executable forever. Now the approval time must be later than the
+// last applied one (_lastReissueApprovedAt, COUNCIL_ACTION_OUT_OF_ORDER), as
+// for every other council action.
+test('TS-M5 (negative): a superseded reissue approval is refused once a newer one ran', { skip }, async () => {
+  const w = await settleWorld();
+  w.ebt.setTime(NOW);
+  const P = w.ebtMod.pureCircuits;
+  // P1 (proposed NOW - 100) is approved but not executed; P2 (NOW - 50) is approved and runs.
+  const p1 = [RE.producerKey, RE.producerAddr, RE.amount, 1n, b32(0x43), TP, NOW - 100n];
+  await w.approve(P.councilReissueHash(w.ebt.addressBytes, ...p1));
+  await reissue(w, NOW - 50n, NOW);
+  assert.equal(w.ebt.ledger()._lastReissueApprovedAt, NOW - 50n);
+  // Well past the cooldown, owner and meter authority sign P1 afresh: refused.
+  const later = NOW + 3600n + SKEW + 10n;
+  w.ebt.setTime(later);
+  const args = [...p1, later];
+  const coSig = signMessage(P.reissueMessage(w.ebt.addressBytes, RE.producerKey, RE.producerAddr, RE.amount, 1n), w.keys.hat.sk);
+  await assert.rejects(
+    w.ebt.call('manualReissue', ...args, coSig, signOwnerAction(w.ebtMod, w.ebt, 'manualReissue', args, { sk: w.keys.owner.sk })),
+    /COUNCIL_ACTION_OUT_OF_ORDER/);
+  assert.equal(w.ebt.ledger().reissuanceCount, 1n);
+  // A newer approval still runs.
+  await reissue(w, later, later);
+  assert.equal(w.ebt.ledger().reissuanceCount, 2n);
+  assert.equal(w.ebt.ledger()._lastReissueApprovedAt, later);
+});
+
+test('TS-M6 (negative): an approval at the same proposal time as the last applied one is refused', { skip }, async () => {
+  const w = await settleWorld();
+  w.ebt.setTime(NOW);
+  await reissue(w, NOW - 50n, NOW);
+  const later = NOW + 3600n + SKEW;
+  w.ebt.setTime(later);
+  // Another amount (another approval hash), same proposal time.
+  const P = w.ebtMod.pureCircuits;
+  const p = [RE.producerKey, RE.producerAddr, 999n, 1n, b32(0x43), TP, NOW - 50n];
+  await w.approve(P.councilReissueHash(w.ebt.addressBytes, ...p));
+  const args = [...p, later];
+  const coSig = signMessage(P.reissueMessage(w.ebt.addressBytes, RE.producerKey, RE.producerAddr, 999n, 1n), w.keys.hat.sk);
+  await assert.rejects(
+    w.ebt.call('manualReissue', ...args, coSig, signOwnerAction(w.ebtMod, w.ebt, 'manualReissue', args, { sk: w.keys.owner.sk })),
+    /COUNCIL_ACTION_OUT_OF_ORDER/);
+});
+
 // ------------------------------------------------------------------- redeem
 const ESC = (epoch) => ({ float: 1_000_000n, outstanding: 1000n, epoch });
 const signEsc = (w, a) => signMessage(w.ebtMod.pureCircuits.escrowMessage(w.ebt.addressBytes, a.float, a.outstanding, a.epoch), w.keys.escrow.sk);
@@ -122,33 +169,34 @@ test('TS-R1 (negative): an old escrow attestation cannot be made fresh by backda
   assert.equal(w.ebt.ledger()._totalRedeemed, 0n);
 });
 
-// Review 2026-11-29: the running total is EBT per attestation epoch, capped at
-// the attested outstanding (and the float covers outstanding x rate 2).
+// Review 2026-11-29: the running total is in EBT, capped at the attested
+// outstanding (and the float covers outstanding x rate 2).
 test('TS-R2: one escrow attestation serves several redemptions, up to its outstanding', { skip }, async () => {
   const w = await funded();
   const a = { float: 100n, outstanding: 25n, epoch: NOW };  // 25 EBT outstanding, 50 KES owed <= 100
   const sig = signEsc(w, a);
   await redeemKes(w, a, sig, NOW);                          // 10
   await redeemKes(w, a, sig, NOW);                          // 20
-  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW), 20n);
+  assert.equal(w.ebt.ledger()._escrowRedeemedTotal, 20n);
   // 20 + 10 > 25: refused, although the float alone would pass.
   await assert.rejects(redeemKes(w, a, sig, NOW), /ESCROW_OUTSTANDING_EXCEEDED/);
   await redeemKes(w, a, sig, NOW, 5n);                      // 20 + 5 = 25: exactly the outstanding
-  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW), 25n);
+  assert.equal(w.ebt.ledger()._escrowRedeemedTotal, 25n);
   assert.equal(w.ebt.ledger()._totalRedeemed, 25n);
 });
 
-test('TS-R2b: a newer attestation epoch carries its own running total', { skip }, async () => {
+test('TS-R2b: a newer epoch signed within TIME_SKEW of the last redemption carries the running total', { skip }, async () => {
   const w = await funded();
   const a = { float: 100n, outstanding: 25n, epoch: NOW };
   await redeemKes(w, a, signEsc(w, a), NOW);
   await redeemKes(w, a, signEsc(w, a), NOW);
-  // The attestor's next snapshot no longer counts the 20 redeemed.
+  // 60 s later the snapshot cannot be shown to include the 20 redeemed (a
+  // redemption stamped NOW may land up to NOW + SKEW), so they still count.
   w.ebt.setTime(NOW + 60n);
   const b = { float: 100n, outstanding: 30n, epoch: NOW + 60n };
   await redeemKes(w, b, signEsc(w, b), NOW + 60n);
-  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW + 60n), 10n);
-  assert.equal(w.ebt.ledger()._escrowRedeemedByEpoch.lookup(NOW), 20n);
+  assert.equal(w.ebt.ledger()._escrowRedeemedTotal, 30n);
+  await assert.rejects(redeemKes(w, b, signEsc(w, b), NOW + 60n, 1n), /ESCROW_OUTSTANDING_EXCEEDED/);
 });
 
 test('TS-R2c (negative): once a newer attestation is used, older ones are refused', { skip }, async () => {

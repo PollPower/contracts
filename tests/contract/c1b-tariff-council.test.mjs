@@ -20,6 +20,7 @@ import path from 'node:path';
 import { BUILD, buildExists, loadContract, deploy, createWorld, b32, hex, runtimePersistentHash, padTag } from '../parity/harness.mjs';
 import { newCouncilKey, approvalDigest, signDigest } from './council-signer.mjs';
 import { newMachineKey } from './machine-signer.mjs';
+import { le32 } from '../../tooling/bytes.mjs';
 
 const NAME = 'tariff-registry-v1';
 const skip = buildExists(NAME) && buildExists('multisig-v8') ? false : 'builds missing: run `npm run build:contracts` (multisig-v8 needs --zk)';
@@ -36,7 +37,6 @@ const witnesses = {
   action_log_path_bits: (ctx, seq) => [ctx.privateState, Array.from({ length: DEPTH }, (_, i) => ((seq >> BigInt(i)) & 1n) === 1n)],
 };
 
-const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 
 async function setup() {
   const world = createWorld();

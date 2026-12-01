@@ -20,11 +20,10 @@
 import crypto from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { restoreEventValue, payloadWords, nameField } from '../events/event-codec.mjs';
+import { leToBigint as le, le32 } from '../bytes.mjs';
 
 export const SETTLE_CHIP_EVENT = 'pp:ebt:v9:settleChip';
 const NAME = nameField(SETTLE_CHIP_EVENT);
-const le = (b) => { let x = 0n; for (let i = b.length - 1; i >= 0; i--) x = (x << 8n) | BigInt(b[i]); return x; };
-const le32 = (x) => { const b = Buffer.alloc(32); let v = BigInt(x); for (let i = 0; i < 32; i++) { b[i] = Number(v & 0xffn); v >>= 8n; } return b; };
 const be = (x, n) => { const b = Buffer.alloc(n); let v = BigInt(x); for (let i = n - 1; i >= 0; i--) { b[i] = Number(v & 0xffn); v >>= 8n; } return b; };
 const same = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0;
 

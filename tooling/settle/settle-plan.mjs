@@ -9,9 +9,8 @@
 // so the split is never hardcoded: it is read from EBT's own mirrors at submit
 // time, and anything the contract would refuse is refused here first.
 import * as RT from '@midnight-ntwrk/compact-runtime';
+import { eqBytes as eq, le32, pad32 } from '../bytes.mjs';
 
-const pad32 = (/** @type {string} */ s) => { const b = new Uint8Array(32); b.set(new TextEncoder().encode(s)); return b; };
-const eq = (/** @type {Uint8Array} */ a, /** @type {Uint8Array} */ b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const V3 = new RT.CompactTypeVector(3, new RT.CompactTypeBytes(32));
 
 /** EBT's classKey(scheduleId, classPath): persistentHash([pad("pp:ebt:v8:classKey"), scheduleId, classPath]). */
@@ -37,7 +36,6 @@ const LANE_FIELDS = ['bpsShare', 'remitAddress', 'retiredEpoch', 'effectiveEpoch
 const same = (/** @type {any} */ a, /** @type {any} */ b) => (a instanceof Uint8Array ? eq(a, b) : toBig(a) === toBig(b));
 
 const V4 = new RT.CompactTypeVector(4, new RT.CompactTypeBytes(32));
-const le32 = (/** @type {bigint} */ n) => { const b = new Uint8Array(32); let x = n; for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 /** laneKey(scheduleId, leviedBy, kind), the same in TariffRegistry and EBT. */
 export const laneKeyOf = (/** @type {Uint8Array} */ scheduleId, /** @type {Uint8Array} */ leviedBy, /** @type {bigint} */ kind) =>
   RT.persistentHash(V4, [pad32('pp:tariff:v1:laneKey'), scheduleId, leviedBy, le32(kind)]);

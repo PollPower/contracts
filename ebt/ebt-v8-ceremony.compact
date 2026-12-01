@@ -342,6 +342,8 @@ export ledger producerAttestations: Map<Bytes<32>, AttestationStatus>;
 export ledger reissuanceCount: Counter;
 export ledger reissuanceLog: Map<Uint<64>, ReissuanceEntry>;
 export ledger _lastReissueTime: Uint<64>;
+// Same layout as ebt-v8 (manualReissue is vk-inserted from the full build).
+export ledger _lastReissueApprovedAt: Uint<64>;
 
 export ledger _redemptionCount: Counter;
 export ledger _redemptionLog: Map<Uint<64>, RedemptionEntry>;
@@ -387,11 +389,10 @@ export ledger _escrowAttestorPubkey: JubjubPoint;   // WI16-C-1c
 // Review 2026-11-29 (#2): the council proposal time of the attestor rotation
 // last applied; an older approved rotation is refused (COUNCIL_ACTION_OUT_OF_ORDER).
 export ledger _escrowAttestorSetAt: Uint<64>;
-// Ultrareview #3, review 2026-11-29 (#1): EBT redeemed so far against each
-// escrow attestation epoch (attestationEpoch -> running total, EBT base units).
-// Keyed on the epoch alone: every attestation of one epoch shares it, and it
-// never exceeds that epoch's attested outstanding EBT.
-export ledger _escrowRedeemedByEpoch: Map<Uint<64>, Uint<128>>;
+// Ultrareview 2026-12-01 (#4): one KES-redemption running total across
+// epochs and the latest redemption stamp (see ebt-v8).
+export ledger _escrowRedeemedTotal: Uint<128>;
+export ledger _escrowLastRedeemAt: Uint<64>;
 // Same layout as ebt-v8 (deferred redeem is vk-inserted from the full build).
 export ledger _latestEscrowEpoch: Uint<64>;
 export ledger _kesRedemptionRate: Uint<64>;
@@ -783,6 +784,7 @@ constructor(
   _daoRecipient = disclose(daoRecipient);
 
   _lastReissueTime = 0 as Uint<64>;
+  _lastReissueApprovedAt = 0 as Uint<64>;
   _livingDividendAddress = none<ContractAddress>();
 
   // vNext trust anchors. Fix #5: the root mirror starts empty (nothing is

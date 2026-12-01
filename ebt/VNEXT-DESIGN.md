@@ -196,8 +196,20 @@ remittances (the hash-chained log in `tooling/tariff/lane-remittance.mjs`).
 Remittances are never written back on chain. `reconcileWithChain` in that
 tool reads this map, recomputes the accrual from the settle events
 (`laneAccrual`) and refuses (`ACCRUAL_MISMATCH`) if the two disagree, e.g. a
-settle event the indexer has not delivered yet. A mode-1 lane (minted on
-chain) must have no entry here.
+settle event the indexer has not delivered yet.
+
+Each event is recomputed as that settle actually ran (ultrareview
+2026-12-01). It uses the class split and lane bps from the settle
+transaction's arguments, and the lane's slot in that settle (absent once
+retired). A retune or a lane add or retire changes the largest-remainder
+slice by ±1, so one fixed vector does not match the chain.
+
+The map is compared only with events settled while the lane was off-chain
+(`remittanceMode != 1` under the registration that settle used). A retired
+lane key can be re-registered with the other mode, and the map keeps the
+off-chain registration's total forever. Remittance is owed on the whole
+accrual, both modes, with a per-registration breakdown. A key that was never
+off-chain has no entry here.
 
 ### 2.4 Modified from v7.4.2
 
@@ -814,14 +826,30 @@ circuit redeem(
      //   attestedTrustFloat >= attestedOutstandingEbt * rate
      //     // else SOLVENCY_GUARD_FAILED. The coins being redeemed were part
      //     // of what was outstanding at attestation time: nothing is added.
-     //   _escrowRedeemedByEpoch[attestationEpoch] + amount <= attestedOutstandingEbt
-     //     // else ESCROW_OUTSTANDING_EXCEEDED. EBT; keyed on the epoch alone,
-     //     // so attestations sharing an epoch share one running total.
      //   attestationEpoch >= _latestEscrowEpoch   // ESCROW_ATTESTATION_SUPERSEDED
      //   block time in [attestationEpoch, attestationEpoch + tolerance)
      //     // ESCROW_ATTESTATION_FUTURE / ESCROW_ATTESTATION_STALE
-     // The attestor's message is unchanged; its next snapshot reports the
-     // outstanding EBT after the redemptions so far.
+     //   clean = attestationEpoch > _latestEscrowEpoch
+     //        && attestationEpoch >= _escrowLastRedeemAt + TIME_SKEW
+     //   (clean ? 0 : _escrowRedeemedTotal) + amount <= attestedOutstandingEbt
+     //     // else ESCROW_OUTSTANDING_EXCEEDED. EBT; ONE total across epochs
+     //     // (ultrareview 2026-12-01 #4).
+     //   _escrowLastRedeemAt = max(_escrowLastRedeemAt, currentTime)
+     // Why one total: an older epoch stays usable until a newer one is first
+     // used, so KES redemptions can land under E1 AFTER E2's snapshot was
+     // taken. A per-epoch total counted them in neither E2's snapshot nor
+     // E2's total. With one total, E2 inherits them.
+     // Why the reset is safe: every redemption stamped t lands before block
+     // time t + TIME_SKEW (requireRecent), so every redemption counted landed
+     // before _escrowLastRedeemAt + TIME_SKEW <= attestationEpoch. A snapshot
+     // taken at its epoch (the attestor's rule: epoch <= the newest block it
+     // covers) has already subtracted them. A redemption landing after the
+     // epoch is first used either uses that epoch (and is counted) or an
+     // older one (refused SUPERSEDED). Without the reset the total carries;
+     // redemptions already in the snapshot then count twice (conservative).
+     // Liveness cost: the total restarts only after an hour with no KES
+     // redemption stamped. Until then the headroom is outstanding minus
+     // everything redeemed since the last restart.
 
 6. BURN
    sendUnshielded(color, amount, BURN_SINK);

@@ -11,10 +11,10 @@ import { buildExists, runtimePersistentHash, padTag, b32, hex } from '../parity/
 import { signMessage } from './machine-signer.mjs';
 import { newMachineKey } from './machine-signer.mjs';
 import { settleWorld, T0 } from './settle-world.mjs';
+import { le32 } from '../../tooling/bytes.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
 const skip = need.every(buildExists) ? false : `builds missing: ${need.join(', ')}`;
-const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 
 /** Council-approves and submits registerSchedule(node, scheduleHash, operator, 100, effectiveEpoch). */
 async function register(w, node, scheduleHash, operatorPk, effectiveEpoch) {

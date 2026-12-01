@@ -84,6 +84,9 @@ approved one can never run; it needs a new proposal with a later time.
   `(producerKey, producerAddr, amount, reasonCode, evidenceHash, sourceTariffPath, currentTime, executedAt, authoritySig, ownerSig)`.
   - `executedAt` must be recent.
   - The council approval is unchanged: `councilReissueHash(..., currentTime)`.
+  - Approvals run in proposal order (ultrareview 2026-12-01): `currentTime`
+    must be later than the last executed reissue's (`_lastReissueApprovedAt`),
+    else `COUNCIL_ACTION_OUT_OF_ORDER`. A superseded approval never runs.
   - The owner digest gains `executedAt`:
     `ownerDigest_manualReissue(producerKey, producerAddr, amount, reasonCode, evidenceHash, sourceTariffPath, currentTime, executedAt)`.
     Use `tooling/owner/owner-sign.mjs` from the new build.
@@ -124,10 +127,22 @@ What the fields must mean, and what redeem checks:
   yet redeemed.
 - **`trustFloat`** is in KES and must be at least `outstandingEbt × _kesRedemptionRate`,
   else `SOLVENCY_GUARD_FAILED`.
-- **One `attestationEpoch` covers at most `outstandingEbt` of redemptions in
-  total,** across every attestation signed with that epoch, else
-  `ESCROW_OUTSTANDING_EXCEEDED`. After that, sign a new snapshot with a
-  later epoch that reports the outstanding EBT after those redemptions.
+- **`attestationEpoch` is the snapshot time:** no later than the timestamp of
+  the newest block the snapshot covers.
+- **KES redemptions share one running total across epochs**
+  (`_escrowRedeemedTotal`, ultrareview 2026-12-01). A redemption is refused
+  with `ESCROW_OUTSTANDING_EXCEEDED` if total + amount would exceed the
+  `outstandingEbt` of the attestation it uses.
+  - The total restarts at 0 only when a newer epoch is first used and it is
+    at least `TIME_SKEW` (3600 s) after the latest KES redemption stamp
+    (`_escrowLastRedeemAt`). Only then is the snapshot certain to include
+    every redemption counted.
+  - A newer snapshot signed sooner than that carries the total forward, so
+    redemptions it already excludes count twice. That is safe, but it frees
+    less headroom.
+  - When the headroom runs out, sign a snapshot with an epoch an hour past the
+    last redemption stamp. Steady KES traffic with less than an hour between
+    redemptions never restarts the total.
 - **Epoch requirements:**
   - `attestationEpoch` must be at or after the newest epoch already used
     (`ESCROW_ATTESTATION_SUPERSEDED`), so epochs only move forward.
@@ -155,8 +170,9 @@ What the fields must mean, and what redeem checks:
 ## New or renamed ledger fields (indexer and dashboard readers)
 
 - **EBT:** `_kesRedemptionRate`, `_kesRateSetAt`, `_escrowAttestorSetAt`,
-  `_escrowRedeemedByEpoch` (attestationEpoch → EBT redeemed),
-  `_latestEscrowEpoch`, `_classRateMirror`, `_offchainRemitAccrued`
+  `_escrowRedeemedTotal` (EBT redeemed for KES since the last clean
+  snapshot), `_escrowLastRedeemAt` (latest KES redemption stamp),
+  `_latestEscrowEpoch`, `_lastReissueApprovedAt`, `_classRateMirror`, `_offchainRemitAccrued`
   (laneKey → cumulative off-chain lane slice), `_rootSyncCount`,
   `_rootBySync` and `_syncOfRoot`.
   - `ChipRecord` gains `scheduleId`, `classPath` and `setAt`.
@@ -164,8 +180,8 @@ What the fields must mean, and what redeem checks:
 - **TariffRegistry:** `_laneLastSeq`, `_scheduleLaneTotals`, `_laneSetAt`,
   `_classLastSeq`, `_validatorSetAt` and `_nationalContextSetAt`.
 - **Removed:** EBT `CAL_MIRROR_STALE_TOLERANCE`. There is no
-  `_escrowRedeemedByAttestation`; it was never deployed, and
-  `_escrowRedeemedByEpoch` replaces it.
+  `_escrowRedeemedByAttestation` or `_escrowRedeemedByEpoch`; neither was
+  deployed, and `_escrowRedeemedTotal` replaces both.
 - **Verifier keys:** every changed circuit has a new one. Take expected-vk
   hashes (`checkFinalized`, meter-authority-service fixtures) from the new
   build.
