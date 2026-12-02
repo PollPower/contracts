@@ -150,6 +150,37 @@ commits `55c8c6e` and `39ee015` on `fix/ul9-adapter` against this branch at
       that pp-settle-service answers `already-settled` with no HAT
       attestation and no countersignature request, so the authority sees
       nothing (no `replayed_session` refusal, no wrongly held session).
+- [ ] **Pre-live E2E run on a fresh devnet, with the real
+      meter-authority-service.** This is the recheck of the devnet re-runs of
+      2026-12-02 (`F:\pp-work\e2e\E2E-RESULTS.md` and `E2E-RESULTS-2.md`).
+      1. **Repin the service to the redeploy commit.** Re-extract
+         `vendor/error-codes.json` at the redeploy commit
+         (`scripts/extract-error-codes.mjs`, then `--check`), so that
+         `PINNED_CONTRACTS_SHA` is that commit. Point `EBT_CHAIN_MODULE` at a
+         checkout of it. The startup banner must say `matches pinned … (OK)`,
+         with no `PIN MISMATCH`.
+      2. **Use the real meter-authority-service, not the stub.** Run scenarios
+         a, b, c and d as in the 2026-12-02 runs.
+         - b is the item above: a resend gets `already-settled` and the
+           authority sees no request.
+         - a countersignature is requested once per session, including
+           across retries, a release and a restart.
+      3. **Indexer drop with a service restart.**
+         - With a session retrying, stop the indexer, restart pp-settle-service,
+           and leave the indexer down for longer than
+           `SETTLE_CHAIN_ALERT_AFTER_MS`. That is 15 min by default; it may be
+           lowered for the run.
+         - Expect "chain adapter open failed: timed out" transport retries
+           every `SETTLE_CHAIN_OPEN_TIMEOUT_MS` (3 min). The wallet must be
+           released between waits, so requests fail at the pre-check rather
+           than getting 409 for the whole outage.
+         - Expect one `[alert] … chain adapter has not opened for N min` with
+           nothing else journaled.
+         - Then start the indexer. Expect the `chain adapter recovered` line,
+           and the retrying session landing from the journal with no restart
+           and no new countersignature.
+      4. **Separate wallets** for the service and the mirror daemon (the item
+         above).
 
 ## Interface changes since the 2026-11-26 deployment
 
