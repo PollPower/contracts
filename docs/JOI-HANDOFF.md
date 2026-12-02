@@ -76,6 +76,36 @@ currentTime
 `STALE_TIMESTAMP`, unlike redeem and retuneClass). The adapter defaults to
 now minus 120 s.
 
+### CROSS-APP-CONTRACTS change: the `POST /api/v8/settle` result (for Joi to apply)
+
+From pp-settle-service `fix/ul9-adapter` (review 2026-12-02 #6). This
+replaces the settle-result entry in `~/.claude/CROSS-APP-CONTRACTS.md`;
+v2-api, and anything else that calls the endpoint, has to read it.
+
+- The response is still an ndjson stream with HTTP 200 (409 when another
+  settle holds the wallet). The outcome is on the last `{type:'result'}` line.
+- **`ok:true` means the session is on chain, as before ul9.** The result now
+  also carries `status` and `retryable`:
+
+| status | ok | retryable | caller does |
+|---|---|---|---|
+| `submitted` | true | false | settled: `txHash`, `mintedBaseUnits` |
+| `already-settled` | true | false | settled earlier: `txHash` of the original landing, or `null` if this service's journal does not know it |
+| `retrying` | false | true | not settled yet; the service retries by itself. Wait for the `settled` event on `/api/v8/events`; don't mark the purchase paid |
+| `pending` | false | true | same as `retrying` (a re-POST of a session already in the service's journal) |
+| `held` | false | false | needs an operator (`release.mjs` / `abandon.mjs`); an alert went out |
+| `refused` | false | false | abandoned by an operator (`reason`); will never settle |
+| `failed` | false | absent | other errors (HAT unreachable, authority refusal, ...) |
+
+- 409: `{ ok:false, retryable:true }`.
+- New event kinds on `/api/v8/events`: `retrying`, `pending`, `held`,
+  `refused`, `already-settled`, besides `settled`, `rejected` and `failed`.
+  A session that lands from the retry loop emits `settled` with `txHash`,
+  `amount` and `meteredUwh`, like a direct settle.
+- Before ul9 every `ok:true` landed. The only change for a caller that keys
+  on `ok` is that it may now see `ok:false` with `retryable:true` for a
+  settle that lands later.
+
 ## Admin app (council approvals, chips, registry operations)
 
 **Golden hash vectors: `docs/hash-vectors.json`.** Fixed inputs and the exact
