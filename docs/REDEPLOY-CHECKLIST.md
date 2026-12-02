@@ -131,9 +131,7 @@ Do these after the new suite is deployed, finalized and verified read-only.
 ## Before the first real settle (pp-settle-service)
 
 From the pp-settle-service end-to-end run on the devnet, 2026-12-02. The
-results are in
-[`F:\pp-work\e2e\E2E-RESULTS.md`](file:///F:/pp-work/e2e/E2E-RESULTS.md) (off-repo, local to
-Garrett's machine, kept with the run's keys). That run covered service
+results are kept off-repo, with the run's keys. That run covered service
 commits `55c8c6e` and `39ee015` on `fix/ul9-adapter` against this branch at
 `639eae8`.
 
@@ -152,7 +150,7 @@ commits `55c8c6e` and `39ee015` on `fix/ul9-adapter` against this branch at
       nothing (no `replayed_session` refusal, no wrongly held session).
 - [ ] **Pre-live E2E run on a fresh devnet, with the real
       meter-authority-service.** This is the recheck of the devnet re-runs of
-      2026-12-02 (`F:\pp-work\e2e\E2E-RESULTS.md` and `E2E-RESULTS-2.md`).
+      2026-12-02 (results kept off-repo).
       1. **Repin the service to the redeploy commit.** Re-extract
          `vendor/error-codes.json` at the redeploy commit
          (`scripts/extract-error-codes.mjs`, then `--check`), so that

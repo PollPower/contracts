@@ -42,4 +42,4 @@ the workspace links. Then rerun the suites in each worktree you use.
 F: has no NTFS ACLs. Tests that check owner-only secret files fail when
 `TMP` / `TEMP` point at F:: `tooling/tests/jubjub-keygen`, `preprod-inputs`,
 `private-state-password` and `wallet-state` (`*.test.mjs`). Run the test suites with the
-default (C:) temp; scratch output and logs can go to `F:\pp-work`.
+default (C:) temp; scratch output and logs can go to a scratch folder on F:.
