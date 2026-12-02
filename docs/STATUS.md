@@ -13,6 +13,40 @@ TariffRegistry v1 `fcdf80e7...e694`, EBT v8 `eebfc9dc...1347`, Living Dividend v
 50.1%, 50.2%, 43.7%, 47.4% of one block. Living Dividend bound by council action (EBT op 0,
 2 of 3 ring approvals, executed and verified read-only). G16 is still to run.
 
+### Decisions after the review of `af97f29..f3e716b` (Garrett 2026-12-02)
+
+- **No redeploy. KES redemption stays OFF on this suite (hard rule): never run
+  `ebt-kes-rate` against EBT `eebfc9dc...1347`.** Anyone can hold the escrow
+  running total open: a 1-base-unit KES redeem about once an hour keeps moving
+  `_escrowLastRedeemAt`, so no snapshot is ever clean, `_escrowRedeemedTotal`
+  never restarts, and every KES redeem eventually fails
+  `ESCROW_OUTSTANDING_EXCEEDED`. With no rate, KES redeem fails
+  `KES_RATE_NOT_SET`. `council-approve` refuses `ebt-kes-rate` against this EBT
+  unless `--override-kes-redemption-off` is passed (`council-actions.mjs`
+  `KES_REDEMPTION_OFF`). The rule is in `docs/runbooks/g16-setup.md`,
+  `docs/runbooks/tariff-registry-operator.md` and `docs/REDEPLOY-CHECKLIST.md`.
+- **Next deployment, contract changes:**
+  - **Escrow:** the attestor signs the redemption count/total its snapshot
+    includes (`_redemptionCount` / `_totalRedeemed`), and redeem counts only
+    what landed after it. This replaces the quiet-hour reset of
+    `_escrowRedeemedTotal` and changes the attestor's message. Required before
+    KES redemption is enabled anywhere, not only before mainnet.
+  - **manualReissue approvals expire or can be cancelled:** a maximum approval
+    age (e.g. `blockTimeLt(currentTime + N)`) or a council cancel. Today an
+    approved reissue stays executable until a newer one runs, and a replaced
+    approval can still run first.
+  - **Sub-second-safe reissue ordering:** order approvals by a counter (or
+    refuse an equal `currentTime` in the tooling) instead of the strict
+    `currentTime > _lastReissueApprovedAt`, which refuses the second of two
+    approvals proposed in the same second.
+  - Until then the tooling warns (`owner-sign.mjs`, operator runbook): execute
+    reissue approvals in proposal order; two in the same second collide.
+- **Tooling fixed now:** G16 `planSchedule` / `planLane` / `planAdvance` refuse
+  (`PARAMS_MISMATCH`) a registered schedule or lane that differs from the
+  params instead of reading it as done; `council-action-check` checks every
+  contract an action needs (the TR for `ebt-chip`); `g16-dry-run.sh` passes
+  paths with spaces as one argument.
+
 ## Preprod deploy (2026-11-26, superseded)
 
 **Deployed and finalized on Midnight Preprod, 05:43-06:03 UTC** (ceremony run by
@@ -262,18 +296,21 @@ after KYC; everything above undeployed.
   `docs/devnet-passes/2026-11-25T13-46-10-951Z-pass.json`. Merged into `wi16-ledger9` on 2026-11-26, before Preprod, at Garrett's request; the reviewed state is tag `review-base` (`f72ff34`).
 - **The ring key behind the July fragment is retired: never in any new council.**
 - **Pre-mainnet: decide stale-lane tolerance (CAL-vNext-M1); not a Preprod blocker.**
-- **Before mainnet (Garrett 2026-12-01): escrow redemption liveness.** EBT v8
+- **Before any KES redemption (Garrett 2026-12-02; was "before mainnet"): escrow
+  redemption liveness. KES redemption stays OFF on the 2026-12-02 suite (see the
+  decisions at the top).** EBT v8
   keeps one KES-redemption running total (`_escrowRedeemedTotal`). It restarts
   only on a snapshot whose epoch is at least `TIME_SKEW` (3600 s) after the
   latest redemption stamp (`_escrowLastRedeemAt`). Under steady KES traffic
   with gaps under an hour, it never restarts; once it reaches the attested
-  outstanding, KES redemptions stop until a quiet hour passes.
-  - Fix before mainnet: the attestor signs a redemption counter (for example,
+  outstanding, KES redemptions stop until a quiet hour passes, and an attacker
+  redeeming 1 base unit hourly keeps them stopped.
+  - Fix in the next deployment: the attestor signs a redemption counter (for example,
     the `_redemptionCount` or `_totalRedeemed` its snapshot already includes)
     and redeem subtracts only what landed after it. That removes the
     quiet-hour reset; it is a change to the attestor's message.
-  - Until then, the attestor takes snapshots during quiet periods
-    (`docs/JOI-HANDOFF.md`, Escrow attestor).
+  - Until then, KES redemption stays off (no `ebt-kes-rate`); the quiet-period
+    snapshot rule (`docs/JOI-HANDOFF.md`) does not hold against an attacker.
 - **Pre-mainnet (Garrett 2026-11-26): K7/K8 recipients are single wallets; mainnet needs treasury custody.** (EBT `operationsRecipient` / `daoRecipient` have no setter: fixed for the contract's life.)
 - **Pre-mainnet: the charter "empty root" (`4219f045...`) is not empty.** It is the depth-12 tree whose every leaf is the leaf hash of node ID `0x00..00`, so node ID 0 passes the charter check under it (schedule registration still needs the validator signature and council approval). A truly empty charter is a root with no known preimage (e.g. 32 zero bytes).
 - **Mainnet gate (Garrett 2026-11-26): the reference rate must be council-updatable (2-of-3, with a delay) or the band must follow the current rate; design it before mainnet.**

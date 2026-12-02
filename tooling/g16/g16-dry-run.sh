@@ -20,21 +20,22 @@ INPUTS="$D\\inputs.json"; SECRETS="$D\\inputs.secrets.json"; REC="$D\\inputs.rec
 PARAMS="$D\\g16\\g16-params.json"; KEYS="$D\\g16\\g16-dry-keys.json"; CK="$D\\council-keys.json"
 say() { echo "### $(date +%T) $*"; }
 step() { say "g16-step $1"; node tooling/g16/g16-step.mjs "$1" --devnet-dry-run --inputs "$INPUTS" --g16 "$PARAMS" "${@:2}"; }
-COMMON() { echo --devnet-dry-run --record "$REC" --inputs "$INPUTS" --g16 "$PARAMS" --council-keys "$CK"; }
+# An array, so a work dir with spaces stays one argument per path.
+COMMON=(--devnet-dry-run --record "$REC" --inputs "$INPUTS" --g16 "$PARAMS" --council-keys "$CK")
 council() {   # council <action> <label> [prepare args...] -- [execute args...]
   local action=$1 label=$2; shift 2
   local pre=() exe=() seen=0
   for a in "$@"; do if [ "$a" = "--" ]; then seen=1; elif [ $seen = 0 ]; then pre+=("$a"); else exe+=("$a"); fi; done
   local P="$D\\pending-$label.json"
   say "council $action ($label): prepare"
-  node tooling/council/council-approve.mjs prepare --action "$action" --out "$P" $(COMMON) "${pre[@]}"
+  node tooling/council/council-approve.mjs prepare --action "$action" --out "$P" "${COMMON[@]}" "${pre[@]}"
   for s in 0 1; do
     node tooling/council/dry-ring-sign.mjs --secrets "$SECRETS" --slot $s --pending "$P" --out "$D\\result-$label-$s.json"
     say "council $action ($label): submit slot $s"
-    node tooling/council/council-approve.mjs submit --pending "$P" --result "$D\\result-$label-$s.json" --slot $s $(COMMON)
+    node tooling/council/council-approve.mjs submit --pending "$P" --result "$D\\result-$label-$s.json" --slot $s "${COMMON[@]}"
   done
   say "council $action ($label): execute"
-  node tooling/council/council-approve.mjs execute --pending "$P" $(COMMON) "${exe[@]}"
+  node tooling/council/council-approve.mjs execute --pending "$P" "${COMMON[@]}" "${exe[@]}"
 }
 
 if [ "${1:-}" != "--resume" ]; then
@@ -65,7 +66,7 @@ say "R resume: re-read the chain"
 step status
 for a in "tr-charter" "tr-schedule" "tr-lane --lane 0" "tr-advance"; do
   set +e
-  out=$(node tooling/council/council-approve.mjs prepare --action $a --out "$D\\resume-$(echo $a | tr -c 'a-z0-9' '_').json" $(COMMON) 2>&1); rc=$?
+  out=$(node tooling/council/council-approve.mjs prepare --action $a --out "$D\\resume-$(echo $a | tr -c 'a-z0-9' '_').json" "${COMMON[@]}" 2>&1); rc=$?
   set -e
   echo "$out" | tail -2
   if [ $rc = 0 ] || ! echo "$out" | grep -q REFUSED; then echo "RESUME CHECK FAILED: prepare $a was not refused"; exit 1; fi

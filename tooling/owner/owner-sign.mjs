@@ -12,6 +12,8 @@
 //    {"$bytes":"43.."}, {"scheduleId":{"$bytes":".."},"classPath":{"$bytes":".."},
 //     "epoch":{"$int":"1"},"fiatValueAtMint":{"$int":"2"}}, {"$int":"1795000000"},
 //    {"$int":"1795021600"}]
+// WARNING (manualReissue): execute reissue approvals in proposal order (an older
+// approval is refused once a newer one runs), and two approved in the same second collide.
 import fs from 'node:fs';
 import { decodeArg, loadEbtModule, signOwnerAction, sigToJson } from './owner-key-lib.mjs';
 
@@ -21,6 +23,7 @@ if (!key || !ebt || nonce === undefined || !circuit || !argsFile || !/^[0-9a-fA-
   console.error('usage: owner-sign.mjs --key <file> --ebt <64-hex> --nonce <n> --circuit <name> --args <file> [--build dir]');
   process.exit(2);
 }
+if (circuit === 'manualReissue') console.error('WARNING: execute reissue approvals in proposal (currentTime) order: once a newer one runs, every older one is refused (COUNCIL_ACTION_OUT_OF_ORDER); two approved in the same second collide (the second is refused).');
 const mod = await loadEbtModule(opt('build', 'build/l9/ebt-v8'));
 const args = decodeArg(JSON.parse(fs.readFileSync(argsFile, 'utf8')));
 const sig = signOwnerAction({

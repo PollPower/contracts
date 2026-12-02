@@ -73,11 +73,20 @@ K5 swap), before the first settle or redemption:
 - [ ] **Mirror the class with its rate** (`mirrorClassStatutoryTotal`, which
       now also stores `_classRateMirror`) and every live lane, after the
       registry's lanes and retunes are in.
-- [ ] **Set the KES redemption rate via the council**
-      (`setKesRedemptionRate(rate, currentTime)`, approved as
-      `councilKesRateHash(self, rate, currentTime)`). KES redemptions fail
-      `KES_RATE_NOT_SET` until then. Tool: `council-approve --action
-      ebt-kes-rate --rate <n>`.
+- [ ] ~~**Set the KES redemption rate via the council**~~ **HARD RULE
+      (Garrett 2026-12-02): NOT on the 2026-12-02 suite (EBT
+      `eebfc9dc...1347`). KES redemption stays OFF; do not run `ebt-kes-rate`.**
+      Why: any EBT holder can halt every KES redemption by redeeming 1 base
+      unit about once an hour (each redeem moves `_escrowLastRedeemAt`, the
+      running total `_escrowRedeemedTotal` never restarts, and once it reaches
+      the attested outstanding every KES redeem fails
+      `ESCROW_OUTSTANDING_EXCEEDED`). Unset, KES redeem fails
+      `KES_RATE_NOT_SET`. `council-approve` refuses it against this EBT
+      (`KES_REDEMPTION_OFF`) unless `--override-kes-redemption-off` is passed.
+      On the next deployment, only after the attestor-signed redemption
+      count/total fix (`docs/STATUS.md`): `setKesRedemptionRate(rate,
+      currentTime)`, approved as `councilKesRateHash(self, rate,
+      currentTime)`; tool `council-approve --action ebt-kes-rate --rate <n>`.
 
 ## Redeploy day: the ceremony
 

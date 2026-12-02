@@ -65,3 +65,18 @@ test('DS-1: dry-ring-sign gives a result the submit check accepts, and refuses a
   assert.equal(checkRingResult({ result: r, digestHex: digest, slots, claimedSlot: 2 }).slot, 2);
   assert.throws(() => drySign(s, 0, { network: 'preprod', digest }), /local devnet only/);
 });
+
+test('CK-4 (negative): ebt-chip checks every contract it reads, the TariffRegistry included: another tr fails, and tr must still be finalized', async () => {
+  const chip = { p: { actionKey: 'ebt-chip', action: 'register a HAT chip' }, expect: 'approved' };
+  const ok = await run({ consumed: false }, chip);
+  assert.equal(ok.ok, true);
+  const text = ok.lines.map(([, m]) => m).join('\n');
+  assert.match(text, /ceremony record \(council, ebt, tr\)/);
+  assert.match(text, /tr still finalized/);
+  assert.equal((await run({ consumed: false }, { ...chip, p: { ...chip.p, tr: 'ee'.repeat(32) } })).ok, false, 'pending tr is not the record\'s');
+  const seen = [];
+  await checkCouncilAction({ p: { ...p, ...chip.p }, rec: A, ledger: world({ consumed: false }), councilFile: councilKeysFile({ council: sks }),
+    finalized: async (b, a) => { seen.push(`${b}@${a}`); return b !== 'tariff-registry-v1'; }, ctx: {}, expect: 'approved' })
+    .then((r) => assert.equal(r.ok, false, 'the TariffRegistry lost its finalization'));
+  assert.ok(seen.includes(`tariff-registry-v1@${A.tr}`));
+});

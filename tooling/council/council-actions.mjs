@@ -12,6 +12,7 @@
 //   tr-advance   TR advanceEpoch to 2: the schedule and every lane go live    (G16 step advance)
 //   ebt-chip     EBT registerChip: a chip bound to the G16 schedule and class (--chip <file>)   (after G16)
 //   ebt-kes-rate EBT setKesRedemptionRate (--rate <KES per EBT>)                               (after G16)
+//                NOT on the 2026-12-02 Preprod EBT: KES redemption stays off there (KES_REDEMPTION_OFF below)
 //
 // A pending file stores the action, the addresses, the time and epoch it was
 // prepared at and the action hash. execute re-plans from the chain with the
@@ -230,6 +231,39 @@ export const ACTIONS = {
     },
   },
 };
+
+/**
+ * EBTs on which KES redemption stays OFF: ebt-kes-rate is refused against
+ * them (council-approve prepare, submit and execute) unless the operator
+ * passes --override-kes-redemption-off. Why: on ebt-v8 as deployed, any EBT
+ * holder can halt every KES redemption by redeeming 1 base unit about once an
+ * hour (each redeem moves _escrowLastRedeemAt, no snapshot is ever clean, and
+ * _escrowRedeemedTotal grows until ESCROW_OUTSTANDING_EXCEEDED refuses
+ * everyone). Without a rate, KES redeem fails KES_RATE_NOT_SET, so leaving it
+ * unset keeps the path closed. The fix (an attestor-signed redemption
+ * count/total) needs a new deployment: docs/STATUS.md.
+ */
+export const KES_REDEMPTION_OFF = Object.freeze(/** @type {Record<string, string>} */ ({
+  eebfc9dc864989a05d8b8ac06ab9e613e33065e0c76e34a568faf34396b01347:
+    'Preprod EBT v8, 2026-12-02 redeploy: the escrow running total can be held open by 1-unit hourly redemptions (review of af97f29..f3e716b)',
+}));
+
+/**
+ * null when the action may run; a warning when it is overridden; throws when
+ * it is ebt-kes-rate against an EBT listed in KES_REDEMPTION_OFF.
+ * @returns {string | null}
+ */
+export function kesRateGuard(/** @type {string} */ name, /** @type {string | undefined} */ ebt, /** @type {{ override?: boolean }} */ o = {}) {
+  if (name !== 'ebt-kes-rate') return null;
+  const key = String(ebt ?? '').toLowerCase().replace(/^0x/, '');
+  const why = KES_REDEMPTION_OFF[key];
+  if (!why) return null;
+  if (!o.override) {
+    throw new Error(`REFUSED: KES_REDEMPTION_OFF: KES redemption stays off on EBT ${key} (${why}). `
+      + 'Do not set the KES rate on this deployment (docs/runbooks/g16-setup.md); --override-kes-redemption-off only with an explicit go-ahead from Garrett');
+  }
+  return `WARNING: --override-kes-redemption-off: setting the KES rate turns KES redemption on for EBT ${key}, where it is meant to stay off (${why})`;
+}
 
 /** @returns {any} */
 export function actionOf(/** @type {string} */ name) {

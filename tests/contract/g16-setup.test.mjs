@@ -222,3 +222,46 @@ test('G16-9: resume after the advance lands: every earlier step reads done, noth
   assert.equal(council(), recordedBefore, 'the council recorded no new approval');
   for (const r of w.rows()) assert.match(r.state, /^done/, `${r.id}: ${r.state}`);
 });
+
+test('G16-10 (negative): a registered schedule or lane that differs from the params is refused, never read as done', { skip }, async () => {
+  const w = await preprodWorld();
+  await runAll(w, 'lanes');
+  const P = w.trMod.pureCircuits, tr = w.tr.addressBytes;
+  const L = () => w.tr.ledger();
+  const base = rawParams(w.keys);
+  const params = (o, opts = { refRate: K3 }) => parseG16Params({ ...base, ...o }, opts);
+  // The params the chain has still read done.
+  assert.match(planSchedule(P, tr, L(), w.g, T).done, /has schedule/);
+  assert.match(planLane(tr, L(), w.g, 0, T).done, /registered/);
+  // Lane 0: every field the registry stores against the params.
+  const lane = (o, extra = {}) => params({ lanes: [{ ...base.lanes[0], ...o }], ...extra });
+  const accounts = { statutoryAccounts: [...base.statutoryAccounts, h(b32(0x77))] };
+  const fewer = { class: { ...base.class, split: { ...base.class.split, producerShareBps: '5800', statutoryTotalBps: '200' } } };
+  for (const [field, g] of [
+    ['remitAddress', lane({ remitAddressHex: h(b32(0x77)) }, accounts)],
+    ['bpsShare', lane({ bpsShare: '200' }, fewer)],
+    ['basis', lane({ basis: '1' })],
+    ['applicabilityHash', lane({ applicabilityHashHex: h(b32(0x7a)) })],
+    ['statuteRefHash', lane({ statuteRefHashHex: h(b32(0x7b)) })],
+  ]) {
+    assert.throws(() => planLane(tr, L(), g, 0, T), new RegExp(`REFUSED: PARAMS_MISMATCH: lane 0 .*${field}`), field);
+    assert.throws(() => planAdvance(tr, L(), g, T), new RegExp(`REFUSED: PARAMS_MISMATCH: lane 0 .*${field}`), `advance, ${field}`);
+    await assert.rejects(ACTIONS['tr-lane'].prepare({ ...w.ctx, g16: g }, T, { lane: 0 }), /PARAMS_MISMATCH/, `tr-lane prepare, ${field}`);
+  }
+  // The schedule: its hash, operator key and reference rate.
+  const other = newMachineKey();
+  for (const [field, g] of [
+    ['scheduleHash', params({ schedule: { ...base.schedule, scheduleHashHex: h(b32(0x5d)) } })],
+    ['operator', params({ schedule: { ...base.schedule, operatorPk: { x: String(other.pk.x), y: String(other.pk.y) } } })],
+    ['refRate', params({ refRateFiatPerKwh: '3300', class: { ...base.class, rateFiatPerKwh: '3300' } }, {})],
+  ]) {
+    assert.throws(() => planSchedule(P, tr, L(), g, T), new RegExp(`REFUSED: PARAMS_MISMATCH: schedule .*${field}`), field);
+    await assert.rejects(ACTIONS['tr-schedule'].prepare({ ...w.ctx, g16: g }, T), /PARAMS_MISMATCH/, `tr-schedule prepare, ${field}`);
+  }
+  // The status shows the mismatch, not "done" and not "waiting".
+  const rows = g16Rows({ trP: P, tr, trL: L(), eL: w.ebt.ledger(), g: lane({ basis: '1' }), t: T, actionLog: w.actionLog() });
+  assert.match(rows.find((r) => r.id === 'lanes').state, /^MISMATCH: lane 0 .*basis/);
+  // After the advance as well: a lane that went live with other fields is still refused.
+  await w.steps.advance();
+  assert.throws(() => planLane(tr, L(), lane({ basis: '1' }), 0, T), /PARAMS_MISMATCH: lane 0 .*basis/);
+});

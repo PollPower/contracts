@@ -47,13 +47,25 @@ Each council step goes through `council-approve`, one action at a time:
 
 ## After G16_SETUP: producers, chips, the KES rate
 
+> **Hard rule (Garrett 2026-12-02): do NOT run `ebt-kes-rate` on the 2026-12-02
+> Preprod suite (EBT `eebfc9dc...1347`). KES redemption stays OFF on this deployment.**
+> Why: ebt-v8 as deployed lets any EBT holder halt every KES redemption by redeeming 1 base unit about
+> once an hour: each redeem moves `_escrowLastRedeemAt`, so no snapshot is ever `TIME_SKEW` past it,
+> `_escrowRedeemedTotal` never restarts, and once it reaches the attested outstanding every KES
+> redeem fails `ESCROW_OUTSTANDING_EXCEEDED`. Without a rate, KES redeem fails `KES_RATE_NOT_SET`,
+> so the path stays closed. kWh redemption is unaffected.
+> `council-approve` refuses `ebt-kes-rate` against this EBT (`REFUSED: KES_REDEMPTION_OFF`)
+> unless `--override-kes-redemption-off` is passed; never pass it without Garrett's explicit
+> go-ahead. The fix (an attestor-signed redemption count/total) needs the next deployment
+> (`docs/STATUS.md`).
+
 These are not G16_SETUP steps. Run them once G16 reads all `done`:
 
 | Step | What | Who | Command |
 |---|---|---|---|
 | `attest-producer` | EBT `attestProducerOwnership` (once per producer and meter) | owner K4 | `g16-step attest-producer --producer <producer.json>` |
 | `ebt-chip` | EBT `registerChip`, bound to the G16 schedule and class (per chip) | ring 2-of-3 | `council-approve --action ebt-chip --chip <chip.json>` |
-| `ebt-kes-rate` | EBT `setKesRedemptionRate` (KES per EBT, within the CAL-2 band) | ring 2-of-3 | `council-approve --action ebt-kes-rate --rate <n>` |
+| `ebt-kes-rate` | EBT `setKesRedemptionRate` (KES per EBT, within the CAL-2 band). **Not on the 2026-12-02 suite** (hard rule above) | ring 2-of-3 | `council-approve --action ebt-kes-rate --rate <n>` |
 
 - **Producer file:** `{ producerKeyHex, meterKeyHashHex, reasonCode, evidenceHashHex }`.
 - **Chip file:** `{ chipPubkeyHex, hwIdHex, meterKeyHashHex, producerKeyHex, producerAddrHex, classPathHex? }`.
@@ -65,9 +77,11 @@ These are not G16_SETUP steps. Run them once G16 reads all `done`:
   - `ebt-chip` before G16 has a live schedule and a mirrored class.
   - `ebt-chip` for a chip already bound differently: rebinding is revoke + register.
   - `ebt-kes-rate` outside 1..1,000,000,000 (`KES_RATE_OUT_OF_BAND`).
+  - `ebt-kes-rate` against the 2026-12-02 EBT (`KES_REDEMPTION_OFF`, hard rule above).
   - Anything already done. Run again, each reports done or refuses to prepare.
 - **Order for a producer to settle:** `attest-producer`, then `ebt-chip`.
-  KES redemptions also need `ebt-kes-rate`, and an escrow attestation.
+  KES redemptions would also need `ebt-kes-rate` and an escrow attestation; on the
+  2026-12-02 suite they stay off (hard rule above).
 
 ## Devnet dry run
 

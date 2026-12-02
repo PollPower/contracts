@@ -37,7 +37,9 @@ export async function checkCouncilAction({ p, rec, ledger, finalized, councilFil
   const name = actionKeyOf(p);
   const action = actionOf(name);
   lines.push([null, `action ${name}: ${action.label}`]);
-  const involved = ['council', action.target.key, ...(name === 'ld-bind' ? ['ld'] : [])];
+  // Every contract the action reads or writes (action.needs, as prepare checks
+  // the record), e.g. ebt-chip reads the schedule from the TariffRegistry.
+  const involved = [...new Set(['council', action.target.key, ...action.needs])];
   lines.push([involved.every((k) => String(p[k] ?? '').toLowerCase() === String(rec[k] ?? '').toLowerCase()), `pending file addresses = ceremony record (${involved.join(', ')})`]);
   const msL = await ledger('multisig-v8', p.council);
   const slots = slotsFromLedger(msL);
