@@ -1,7 +1,7 @@
 // Persistent wallet state (G3b). Throwaway seeds and temp dirs only; the
 // Preprod seed file is never read here.
 //
-// WS-1..WS-5 run offline. WS-6 runs against the local devnet when
+// WS-1..WS-5 and WS-7..WS-9 run offline. WS-6 runs against the local devnet when
 // WALLET_STATE_DEVNET=1 and the MIDNIGHT_* devnet variables are set: it opens
 // the devnet genesis wallet twice through one state file and checks that the
 // second start resumes (no full resync).
@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   encryptState, decryptState, writeStateFile, checkStatePath, defaultStateFile, stateSource, STATE_FORMAT,
+  stateSaver, closeWalletQuietly,
 } from '../wallet/wallet-state.mjs';
 import { ROOT } from '../deploy/network.mjs';
 
@@ -121,5 +122,59 @@ test('WS-6 (devnet): a second start resumes from the state file and does not res
     assert.ok(second.requests * 4 < first.requests, `second start must not resync: ${second.requests} indexer requests vs ${first.requests} on the first`);
   } finally {
     globalThis.fetch = orig;
+  }
+});
+
+test('WS-7 (negative): one failed save does not stop later saves (ultrareview 2026-11-29)', async () => {
+  let n = 0; const written = [];
+  const saver = stateSaver({
+    snapshot: async () => ({ n: ++n }),
+    write: (snapshot) => { if (snapshot.n === 1) throw new Error('ENOSPC: no space left on device'); written.push(snapshot.n); },
+    stop: async () => {},
+  });
+  await assert.rejects(saver.save(), /ENOSPC/, 'the failing save itself still reports its error');
+  await saver.save();
+  await saver.save();
+  assert.deepEqual(written, [2, 3], 'every save after the failure runs and writes');
+  // A snapshot that rejects (wallet mid-update) does not stop the chain either.
+  let snapFails = true;
+  const s2 = stateSaver({ snapshot: async () => { if (snapFails) { snapFails = false; throw new Error('serializeState busy'); } return { ok: 1 }; }, write: (x) => written.push(x), stop: async () => {} });
+  await assert.rejects(s2.save(), /busy/);
+  await s2.save();
+  assert.deepEqual(written.at(-1), { ok: 1 });
+});
+
+test('WS-8: saves never overlap; close() stops the wallet even when its final save fails', async () => {
+  let active = 0, maxActive = 0, stopped = 0;
+  const saver = stateSaver({
+    snapshot: async () => { active++; maxActive = Math.max(maxActive, active); await new Promise((r) => setTimeout(r, 10)); active--; return {}; },
+    write: () => {},
+    stop: async () => { stopped++; },
+  });
+  await Promise.all([saver.save(), saver.save(), saver.save()]);
+  assert.equal(maxActive, 1, 'saves run one at a time');
+  const failing = stateSaver({ snapshot: async () => ({}), write: () => { throw new Error('EACCES'); }, stop: async () => { stopped++; } });
+  await assert.rejects(failing.close(), /EACCES/, 'close reports the failed final save');
+  assert.equal(stopped, 1, 'the wallet was stopped anyway');
+});
+
+test('WS-9: closeWalletQuietly logs a failed close and never throws (a step keeps its own result)', async () => {
+  const logs = [];
+  const log = (s) => logs.push(s);
+  assert.equal(await closeWalletQuietly({ close: async () => { throw new Error('EACCES: permission denied'); } }, { tag: '[t]', log, warn: log }), false);
+  assert.match(logs.join('\n'), /\[t\] WARNING: wallet state NOT saved: EACCES/);
+  assert.equal(await closeWalletQuietly({ close: async () => {} }, { tag: '[t]', log, warn: log }), true);
+  assert.match(logs.at(-1), /\[t\] wallet state saved/);
+  assert.equal(await closeWalletQuietly({ wallet: {} }, { tag: '[t]', log, warn: log }), true, 'a wallet without state (devnet master wallet) needs no close');
+  // In a finally block the step's own error wins over a failed close.
+  const step = async () => { try { throw new Error('contract assert: CLASS_NOT_LIVE'); } finally { await closeWalletQuietly({ close: async () => { throw new Error('disk full'); } }, { tag: '[t]', log, warn: log }); } };
+  await assert.rejects(step(), /CLASS_NOT_LIVE/);
+});
+
+test('WS-10: the ceremony and council-approve close the wallet with closeWalletQuietly, never a bare close() in finally', () => {
+  for (const f of ['tooling/deploy/preprod-ceremony.mjs', 'tooling/council/council-approve.mjs']) {
+    const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
+    assert.ok(!/await wallet\.close\(\)/.test(src), `${f}: a failing close() in finally would replace the step's own result`);
+    assert.match(src, /closeWalletQuietly\(wallet, \{ tag \}\)/, f);
   }
 });
