@@ -44,7 +44,7 @@ const ARGS = {
   revokeProducerOwnership: { digest: [b32(0x31), 1n, b32(0x34), 0n], extra: [] },
   claimSplit: { digest: [0n, 0n], extra: [] },
   execOwnerOp: { digest: [1n, { x: 0n, y: 1n }, AUTH.pk], extra: [] },
-  manualReissue: { digest: [b32(0x36), { bytes: b32(0x37) }, 1n, 1n, b32(0x38), ZERO_TARIFF_PATH, 0n], extra: [garbageSignature()] },
+  manualReissue: { digest: [b32(0x36), { bytes: b32(0x37) }, 1n, 1n, b32(0x38), ZERO_TARIFF_PATH, 0n, 0n], extra: [garbageSignature()] },
 };
 const callArgs = (circuit, sig) => [...ARGS[circuit].digest, ...ARGS[circuit].extra, sig];
 

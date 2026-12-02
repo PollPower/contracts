@@ -45,15 +45,23 @@ export class ActionLogTree {
   }
 }
 
-const NODE = b32(0x0e);
+export const NODE = b32(0x0e);
 const ZERO = b32(0);
 export const charterProof = { siblings: Array(12).fill(ZERO), indices: Array(12).fill(false) };
-const charterRoot = (() => {
+export const charterRoot = (() => {
   let h = runtimePersistentHash([padTag('pp:fed:charter:leaf'), NODE]);
   for (let i = 0; i < 12; i++) h = runtimePersistentHash([padTag('pp:fed:charter:node'), h, ZERO]);
   return h;
 })();
 const pathBits = (seq) => Array.from({ length: DEPTH }, (_, i) => ((seq >> BigInt(i)) & 1n) === 1n);
+import { le32 } from '../../tooling/bytes.mjs';
+export { le32 };
+/** TariffRegistry's (and EBT's) laneKey(scheduleId, leviedBy, kind). */
+export const laneKeyOf = (scheduleId, leviedBy, kind) =>
+  runtimePersistentHash([padTag('pp:tariff:v1:laneKey'), scheduleId, leviedBy, le32(kind)]);
+/** registerLane's argument list (before charterProof, currentTime). */
+export const laneArgs = (l) => [l.scheduleId, l.laneKindByte, l.leviedBy, l.bpsShare, l.remitAddress, l.basis,
+  l.applicabilityHash, l.statuteRefHash, l.effectiveEpoch, l.remittanceMode];
 const divmod = (_ctx, n, d) => ({ quotient: n / d, remainder: n % d });
 
 export const CLASS = b32(0xc1);
@@ -95,12 +103,35 @@ export async function settleWorld(opts = {}) {
   await approve(regHash);
   await tr.call('registerSchedule', NODE, b32(0x5c), opId, 100n, 1n, signMessage(P.signerMessage(regHash), validator.sk), T0);
   const scheduleId = tr.ledger()._activeScheduleByNode.lookup(NODE);
-  const retune = async (split, rate, nonce, time) => {
+  // Ultrareview #7: settle reads the registry's live epoch and the schedule is
+  // effective at epoch 1, so the registry moves to epoch 1 before anything settles.
+  const advanceEpoch = async (t = T0) => {
+    const from = tr.ledger()._currentEpoch;
+    const h = runtimePersistentHash([padTag('pp:tariff:v1:advanceEpoch'), tr.addressBytes, le32(from), le32(from + 1n), le32(100), tr.ledger()._governanceRoot]);
+    await approve(h);
+    await tr.call('advanceEpoch', from + 1n, 100n, tr.ledger()._governanceRoot, t);
+  };
+  if (opts.advanceEpoch !== false) await advanceEpoch();   // opts.advanceEpoch false: stay at epoch 0
+  // retuneClass requires a recent currentTime (ultrareview #3): the registry's
+  // block time is pinned to `blockTime` (default: the retune's own time).
+  const nonceAt = new Map();   // epoch -> last retune nonce used through this helper
+  let lastRetuneAt = 0n;
+  const retune = async (split, rate, nonce, time, blockTime = time) => {
+    tr.setTime(blockTime);
+    nonceAt.set(tr.ledger()._currentEpoch, nonce);
+    if (time > lastRetuneAt) lastRetuneAt = time;
     const auth = P.retuneAuthHash(tr.addressBytes, scheduleId, CLASS, split, rate, tr.ledger()._currentEpoch, nonce, time);
     await tr.call('retuneClass', scheduleId, CLASS, split, rate, operator.pk, signMessage(P.signerMessage(auth), operator.sk), nonce, time,
       { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
   };
-  await retune(opts.split ?? SPLIT, 100n, 1n, T0);
+  // Review 2026-11-29: retuneClass requires statutoryTotalBps == the schedule's
+  // live lanes, and there are none yet: a split with a statutory share starts
+  // as its lane-free version (share given to the producer); addLiveLane then
+  // retunes to the full split.
+  const wanted = opts.split ?? SPLIT;
+  const initialSplit = { ...wanted, producerShareBps: wanted.producerShareBps + wanted.statutoryTotalBps, statutoryTotalBps: 0n };
+  // opts.initialClass false: no class yet (the setup-order tests retune it themselves).
+  if (opts.initialClass !== false) await retune(initialSplit, 100n, 1n, T0);
 
   // --- the action log, mirrored in JS --------------------------------------
   const tree = new ActionLogTree();
@@ -115,6 +146,7 @@ export async function settleWorld(opts = {}) {
     if (hex(tree.root()) !== hex(L.registryActionLogRoot)) throw new Error('JS action-log tree != TariffRegistry root');
   };
   syncTree();
+  const classSeq = entries.length - 1;   // the initial retune (0 schedule, [1 epoch advance,] then the retune)
 
   // --- EBT -------------------------------------------------------------------
   const keys = { owner: newOwnerKey(), hat: newMachineKey(), escrow: newMachineKey(), chip: newChipKey() };
@@ -134,7 +166,7 @@ export async function settleWorld(opts = {}) {
   const mirrorClass = (seq, split, rate = 100n, at = T0) =>
     ebt.call('mirrorClassStatutoryTotal', entries[seq], scheduleId, CLASS, split, rate, at, tree.proof(seq));
   await mirrorSchedule(0);
-  await mirrorClass(1, opts.split ?? SPLIT);
+  if (opts.initialClass !== false) await mirrorClass(classSeq, initialSplit);
 
   // --- producer --------------------------------------------------------------
   const producerKey = b32(0x63);
@@ -145,19 +177,26 @@ export async function settleWorld(opts = {}) {
   // The HAT chip, registered on chain with council approval (WI-16).
   let regTime = T0;
   const registerChip = async (chip, binding = {}) => {
-    const b = { meterKeyHash, producerKey, producerAddr: { bytes: b32(0x64) }, ...binding };
+    // Ultrareview #6(a): the chip is bound to its schedule and class by the council.
+    const b = { meterKeyHash, producerKey, producerAddr: { bytes: b32(0x64) }, scheduleId, classPath: CLASS, ...binding };
     const t = regTime++;
-    const h = ebtMod.pureCircuits.councilChipHash(ebt.addressBytes, 1n, chip.pk, chipHwId(chip), b.meterKeyHash, b.producerKey, b.producerAddr, t);
+    const h = ebtMod.pureCircuits.councilChipHash(ebt.addressBytes, 1n, chip.pk, chipHwId(chip), b.meterKeyHash, b.producerKey, b.producerAddr, b.scheduleId, b.classPath, t);
     await approve(h);
-    await ebt.call('registerChip', chip.pk, chipHwId(chip), b.meterKeyHash, b.producerKey, b.producerAddr, t);
+    await ebt.call('registerChip', chip.pk, chipHwId(chip), b.meterKeyHash, b.producerKey, b.producerAddr, b.scheduleId, b.classPath, t);
   };
   const revokeChip = async (chip) => {
     const z = b32(0);
     const t = regTime++;
-    await approve(ebtMod.pureCircuits.councilChipHash(ebt.addressBytes, 2n, chip.pk, z, z, z, { bytes: z }, t));
+    await approve(ebtMod.pureCircuits.councilChipHash(ebt.addressBytes, 2n, chip.pk, z, z, z, { bytes: z }, z, z, t));
     await ebt.call('revokeChip', chip.pk, t);
   };
   if (opts.registerChip !== false) await registerChip(keys.chip);
+
+  // Ultrareview #2: the council sets the KES redemption rate (KES per EBT).
+  const setKesRate = async (rate, t) => {
+    await approve(ebtMod.pureCircuits.councilKesRateHash(ebt.addressBytes, rate, t));
+    await ebt.call('setKesRedemptionRate', rate, t);
+  };
 
   let session = 0;
   /**
@@ -168,7 +207,7 @@ export async function settleWorld(opts = {}) {
   const settle = async (amount, bps = {}, over = {}) => {
     const chipKey = over.chip ?? keys.chip;
     const sessionIndex = over.session ?? session;
-    const s = opts.split ?? SPLIT;
+    const s = ebt.ledger()._classSplitMirror.lookup(runtimePersistentHash([padTag('pp:ebt:v8:classKey'), scheduleId, CLASS]));
     const ld = bps.ld ?? s.ldShareBps;
     const ops = bps.ops ?? s.opsShareBps;
     const dao = bps.dao ?? s.daoShareBps;
@@ -186,15 +225,74 @@ export async function settleWorld(opts = {}) {
     };
     if (over.session === undefined) session++;
     const chip = signSettle(ebtMod, ebt, fields, { chip: chipKey, hatSk: keys.hat.sk });
+    // Ultrareview #6(a): no schedule / class / epoch / fiatValueAtMint input.
     await ebt.call('settle', ...settleHatArgs(fields, chip),
-      scheduleId, CLASS, 1n, 2n, [ZERO, ZERO, ZERO, ZERO], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
+      [ZERO, ZERO, ZERO, ZERO], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
       prod, ops, ld, dao, producerAmt, opsAmt, divAmt, daoAmt, T0);
     return { divAmt, producerAmt, chip, fields };
   };
 
+  // Review 2026-11-29: a lane's changes run in proposal-time order
+  // (COUNCIL_ACTION_OUT_OF_ORDER), so the helpers default to strictly
+  // increasing times, below T0 (the registry's block time is at least T0).
+  let laneT = T0 - 1000n;
+  const nextLaneT = (t) => (laneT = t ?? laneT + 1n);
+  /** Registers a lane in the registry (council-approved), syncs EBT's root; returns the entry seq. */
+  const registerLane = async (l, t0) => {
+    const t = nextLaneT(t0);
+    const { registerLaneActionHash } = await import('../../tooling/tariff/lane.mjs');
+    await approve(registerLaneActionHash(tr.addressBytes, l, tr.ledger()._currentEpoch, t));
+    await tr.call('registerLane', ...laneArgs(l), charterProof, t);
+    syncTree();
+    await sync();
+    return entries.length - 1;
+  };
+  /** Retires a lane in the registry (council-approved), syncs EBT's root; returns the entry seq. */
+  const retireLane = async (l, t0) => {
+    const t = nextLaneT(t0);
+    const h = runtimePersistentHash([padTag('pp:tariff:v1:retireLane'), tr.addressBytes, l.scheduleId, l.leviedBy,
+      le32(l.laneKindByte), le32(tr.ledger()._currentEpoch), le32(t)]);
+    await approve(h);
+    await tr.call('retireLane', l.scheduleId, l.leviedBy, l.laneKindByte, t);
+    syncTree();
+    await sync();
+    return entries.length - 1;
+  };
+  /** Mirrors the registry entry `seq` (a lane register / retire) into EBT. */
+  const mirrorLane = async (seq, l) => {
+    const { findLane } = await import('../../tooling/tariff/lane.mjs');
+    const rec = findLane(tr.ledger(), l.scheduleId, l.leviedBy, l.laneKindByte);
+    const circuit = rec.retiredEpoch === 0n ? 'mirrorRegisterLane' : 'mirrorRetireLane';
+    await ebt.call(circuit, entries[seq], rec, tree.proof(seq));
+  };
+
+  /** Retune CLASS to `split` with the next nonce of this epoch, sync, and mirror it into EBT. */
+  const retuneAndMirror = async (split, t = lastRetuneAt + 100n) => {
+    const e = tr.ledger()._currentEpoch;
+    await retune(split, 100n, (nonceAt.get(e) ?? 0n) + 1n, t);
+    syncTree();
+    await sync();
+    await mirrorClass(entries.length - 1, split, 100n, t);
+  };
+  /**
+   * A lane that becomes live: register it for the next epoch, mirror it,
+   * advance the registry, then retune + mirror the class to `split` (whose
+   * statutoryTotalBps must equal the live lanes). Returns the lane's entry seq.
+   */
+  const addLiveLane = async (l, split = wanted) => {
+    const seq = await registerLane({ ...l, effectiveEpoch: tr.ledger()._currentEpoch + 1n });
+    await mirrorLane(seq, l);
+    await advanceEpoch();
+    syncTree();
+    await sync();
+    await retuneAndMirror(split);
+    return seq;
+  };
+
   return {
-    world, ms, council, councilKeys, approve, tr, trMod, ebt, ebtMod, keys, ownerCall,
+    retuneAndMirror, addLiveLane, initialSplit,
+    world, ms, council, councilKeys, approve, tr, trMod, validator, operator, ebt, ebtMod, keys, ownerCall,
     scheduleId, record, tree, entries, syncTree, sync, retune, mirrorSchedule, mirrorClass, settle,
-    registerChip, revokeChip,
+    registerChip, revokeChip, setKesRate, advanceEpoch, registerLane, retireLane, mirrorLane, classSeq,
   };
 }

@@ -10,7 +10,8 @@
 //
 // Exercised op: setNationalContext (op 4). Its action hash, as computed in the
 // circuit: persistentHash([pad("pp:tariff:v1:setNationalContext"), self,
-// currentEpoch, ldFloorBps, opsFloorBps, sanityBandPct]) with integers as
+// currentEpoch, ldFloorBps, opsFloorBps, sanityBandPct, currentTime]) with
+// currentTime added by review 2026-11-29 (#3, proposal order), integers as
 // (x as Field) as Bytes<32> (little-endian, WI16-T-1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,6 +20,7 @@ import path from 'node:path';
 import { BUILD, buildExists, loadContract, deploy, createWorld, b32, hex, runtimePersistentHash, padTag } from '../parity/harness.mjs';
 import { newCouncilKey, approvalDigest, signDigest } from './council-signer.mjs';
 import { newMachineKey } from './machine-signer.mjs';
+import { le32 } from '../../tooling/bytes.mjs';
 
 const NAME = 'tariff-registry-v1';
 const skip = buildExists(NAME) && buildExists('multisig-v8') ? false : 'builds missing: run `npm run build:contracts` (multisig-v8 needs --zk)';
@@ -35,7 +37,6 @@ const witnesses = {
   action_log_path_bits: (ctx, seq) => [ctx.privateState, Array.from({ length: DEPTH }, (_, i) => ((seq >> BigInt(i)) & 1n) === 1n)],
 };
 
-const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; x > 0n; i++, x >>= 8n) b[i] = Number(x & 0xffn); return b; };
 
 async function setup() {
   const world = createWorld();
@@ -51,9 +52,9 @@ async function setup() {
     return t;
   };
   const t = await deployTr(council);
-  const ctxHash = (target, [ld, ops, band]) => runtimePersistentHash([
+  const ctxHash = (target, [ld, ops, band], time = 1000n) => runtimePersistentHash([
     padTag('pp:tariff:v1:setNationalContext'), target.addressBytes,
-    le32(target.ledger()._currentEpoch), le32(ld), le32(ops), le32(band),
+    le32(target.ledger()._currentEpoch), le32(ld), le32(ops), le32(band), le32(time),
   ]);
   const approve = async (hash, slots = [0, 1], on = council) => {
     for (const i of slots) {

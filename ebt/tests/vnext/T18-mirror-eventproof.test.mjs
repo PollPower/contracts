@@ -17,7 +17,8 @@ function seedRegistry() {
   const { fx, ebt } = f;
   const classPath = nonZero32(0x81);
   const { scheduleId, refRate } = doRegisterSchedule(fx, { effectiveEpoch: 1n, currentTime: 1_000_000n });
-  doRetuneClass(fx, { scheduleId, classPath, split: statutorySplit(300), rate: refRate, nonceIn: 1n, currentTime: 1_000_100n });
+  // (statutory 0: no lane is live yet, and retuneClass requires the live total.)
+  doRetuneClass(fx, { scheduleId, classPath, split: statutorySplit(0), rate: refRate, nonceIn: 1n, currentTime: 1_000_100n });
   doAdvanceEpoch(fx, 1_500_000n, refRate);
   const lane = doRegisterLane(fx, {
     scheduleId, laneKindByte: 0, leviedBy: nonZero32(0x41), bpsShare: 300,

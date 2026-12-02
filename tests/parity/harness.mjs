@@ -81,6 +81,8 @@ export async function deploy(mod, witnesses, ctorArgs = [], privateState = {}, o
   });
   let balance = null;
   let lastEvents = [];
+  let lastEffects = null;
+  let lastGas = null;
   let time = null;
   return {
     contract,
@@ -97,6 +99,10 @@ export async function deploy(mod, witnesses, ctorArgs = [], privateState = {}, o
     setTime(t) { time = t; },
     /** Events (MIP-0002 log items) emitted by the last successful call, whole call tree. */
     events() { return lastEvents; },
+    /** This contract's transcript effects (Effects) from the last successful call. */
+    effects() { return lastEffects; },
+    /** Per-contract running cost (readTime/computeTime/bytesWritten/bytesDeleted) of the last call. */
+    gas() { return lastGas; },
     /** The contract address as the 32 bytes `kernel.self().bytes` sees. */
     addressBytes: Uint8Array.from(Buffer.from(String(address).replace(/^0x/, ''), 'hex')),
     async call(circuitId, ...args) {
@@ -117,9 +123,17 @@ export async function deploy(mod, witnesses, ctorArgs = [], privateState = {}, o
         const q = at.callContext.currentQueryContext;
         q.block = { ...q.block, ...(balance ? { balance } : {}), ...(time !== null ? { secondsSinceEpoch: BigInt(time) } : {}) };
       }
+      const before = at.callContext.currentQueryContext.effects;
+      const gasBefore = { ...(at.gasCosts ?? {}) };
       const r = await contract.impureCircuits[circuitId](at, ...args);
       ctx = r.context;
       lastEvents = r.context.events ?? [];
+      lastEffects = diffEffects(before, r.context.callContext?.currentQueryContext?.effects);
+      lastGas = Object.fromEntries(Object.entries(r.context.gasCosts ?? {}).map(([a, g]) => {
+        const b = gasBefore[a];
+        const d = (k) => BigInt(g?.[k] ?? 0n) - BigInt(b?.[k] ?? 0n);
+        return [a, { readTime: d('readTime'), computeTime: d('computeTime'), bytesWritten: d('bytesWritten'), bytesDeleted: d('bytesDeleted') }];
+      }));
       // Callees changed their own state during this call: persist it.
       if (opts.world) {
         for (const [addr, qc] of Object.entries(r.context.queryContexts ?? {})) {
@@ -143,6 +157,28 @@ export async function deploy(mod, witnesses, ctorArgs = [], privateState = {}, o
       }
       return cs;
     },
+  };
+}
+
+// The harness's query context keeps effects across calls (successive
+// transactions): this call's own unshielded inputs / outputs / mints are the
+// difference. Token-type keys compare by value.
+const tkey = (k) => (typeof k === 'string' ? k : `${k.tag}:${k.raw}`);
+function diffMap(a, b) {
+  const prev = new Map([...(a ?? new Map())].map(([k, v]) => [tkey(k), v]));
+  const out = new Map();
+  for (const [k, v] of b ?? new Map()) {
+    const d = v - (prev.get(tkey(k)) ?? 0n);
+    if (d !== 0n) out.set(k, d);
+  }
+  return out;
+}
+function diffEffects(a, b) {
+  if (!b) return null;
+  return {
+    unshieldedInputs: diffMap(a?.unshieldedInputs, b.unshieldedInputs),
+    unshieldedOutputs: diffMap(a?.unshieldedOutputs, b.unshieldedOutputs),
+    unshieldedMints: diffMap(a?.unshieldedMints, b.unshieldedMints),
   };
 }
 

@@ -4,11 +4,13 @@
 // contracts checkout (and its node_modules) lives.
 //
 //   const chain = await createEbtSettleChain({ providers, ebtBuildDir, ebtAddress, registryAddress, registryBuildDir });
-//   await chain.settle({ fields, chip, tariff })   // registry gate, plan from live mirrors, submit with retry
+//   await chain.settle({ fields, chipPubkeyHex, chipSigHex, hatSig })   // registry gate, plan from live mirrors, submit with retry
 //   await chain.alreadySettled(sessionId32)
 //
-// fields / chip / tariff use the wire forms pp-settle-service holds (hex
-// strings, decimal strings, hatSig as meter-authority-service returns it).
+// fields / chip use the wire forms pp-settle-service holds (hex strings,
+// decimal strings, hatSig as meter-authority-service returns it). There is no
+// tariff input (ultrareview #6a): settle takes the schedule and class from the
+// chip's council binding, the epoch and rate from the registry and mirrors.
 //
 // Registry gate (fix #5), on by default and not optional: before every plan the
 // adapter reads the TariffRegistry, syncs EBT (syncRegistryRoot) if EBT is
@@ -21,7 +23,7 @@ import { pathToFileURL } from 'node:url';
 import { CompiledContract } from '@midnight-ntwrk/compact-js';
 import { ContractState } from '@midnight-ntwrk/compact-runtime';
 import { findDeployedContract } from '@midnight-ntwrk/midnight-js-contracts';
-import { syncCheckAndPlan } from './settle-plan.mjs';
+import { syncCheckAndPlanSettle } from './settle-plan.mjs';
 import { submitSettleWithRetry } from './submit-settle.mjs';
 
 const HEX32 = /^[0-9a-fA-F]{64}$/;
@@ -49,9 +51,10 @@ export function typedChip(/** @type {string} */ chipPubkeyHex, /** @type {string
 
 /**
  * @param {{ providers: any, ebtBuildDir: string, ebtAddress: string, registryAddress: string, registryBuildDir: string,
- *           log?: { log: Function }, retry?: { attempts?: number, baseDelayMs?: number } }} o
+ *           log?: { log: Function }, retry?: { attempts?: number, baseDelayMs?: number },
+ *           join?: (providers: any, o: any) => Promise<any> }} o  `join`: findDeployedContract (tests pass a stand-in)
  */
-export async function createEbtSettleChain({ providers, ebtBuildDir, ebtAddress, registryAddress, registryBuildDir, log = console, retry = {} }) {
+export async function createEbtSettleChain({ providers, ebtBuildDir, ebtAddress, registryAddress, registryBuildDir, log = console, retry = {}, join = findDeployedContract }) {
   if (!registryAddress || !registryBuildDir) {
     throw new Error('REGISTRY_GATE_REQUIRED: the settle adapter needs the TariffRegistry address and build (registryAddress, registryBuildDir)');
   }
@@ -60,7 +63,7 @@ export async function createEbtSettleChain({ providers, ebtBuildDir, ebtAddress,
   const compiled = CompiledContract.make('ebt-v8', mod.Contract).pipe(CompiledContract.withVacantWitnesses, CompiledContract.withCompiledFileAssets(ebtBuildDir));
   /** @type {any} */
   let joined;
-  const ebt = async () => (joined ??= await findDeployedContract(providers, /** @type {any} */ ({ compiledContract: compiled, contractAddress: ebtAddress })));
+  const ebt = async () => (joined ??= await join(providers, /** @type {any} */ ({ compiledContract: compiled, contractAddress: ebtAddress })));
   const ledger = async () => {
     const read = await providers.publicDataProvider.queryContractState(ebtAddress);
     if (!read) throw new Error(`EBT ${ebtAddress}: no state from the indexer`);
@@ -81,30 +84,28 @@ export async function createEbtSettleChain({ providers, ebtBuildDir, ebtAddress,
      * Registry gate (sync if behind, re-check, refuse), then plans settle
      * from EBT's live mirrors and submits it with retry. Never resubmits a
      * session already on chain.
-     * @param {{ fields: any, chipPubkeyHex: string, chipSigHex: string, hatSig: any,
-     *           tariff: { scheduleIdHex: string, classPathHex: string, epoch: bigint|string, fiatValueAtMint: bigint|string },
-     *           currentTime?: bigint }} p
+     * @param {{ fields: any, chipPubkeyHex: string, chipSigHex: string, hatSig: any, currentTime?: bigint }} p
      */
     async settle(p) {
       const fields = typedFields(p.fields);
       if (await alreadySettled(fields.sessionID)) return { status: 'already-settled', attempts: 0, amount: fields.amount };
       const contract = await ebt();
-      const args = await syncCheckAndPlan({
+      const planned = await syncCheckAndPlanSettle({
         readEbt: ledger, readRegistry: registryLedger, sync: () => contract.callTx.syncRegistryRoot(), log,
         plan: {
           ebtModule: mod, fields, chip: typedChip(p.chipPubkeyHex, p.chipSigHex, p.hatSig),
-          scheduleId: b(p.tariff.scheduleIdHex, 'scheduleId'), classPath: b(p.tariff.classPathHex, 'classPath'),
-          epoch: BigInt(p.tariff.epoch), fiatValueAtMint: BigInt(p.tariff.fiatValueAtMint),
           currentTime: p.currentTime ?? BigInt(Math.floor(Date.now() / 1000) - 120),
         },
       });
+      const args = planned.args;
       const r = await submitSettleWithRetry({
         args, log, ...retry,
         submit: (a) => contract.callTx.settle(...a),
         alreadySettled: () => alreadySettled(fields.sessionID),
       });
-      // Planned slices (settle args 24..27 and lane amounts at 19).
-      const split = { producer: String(args[24]), ops: String(args[25]), ld: String(args[26]), dao: String(args[27]), lanes: args[19].map(String) };
+      // The planned slices, by name (review 2026-11-29, A).
+      const s = planned.split;
+      const split = { producer: String(s.producer), ops: String(s.ops), ld: String(s.ld), dao: String(s.dao), lanes: s.lanes.map(String) };
       return { status: r.status, attempts: r.attempts, txHash: r.tx?.public?.txHash ?? r.tx?.public?.txId, amount: fields.amount, split };
     },
   };

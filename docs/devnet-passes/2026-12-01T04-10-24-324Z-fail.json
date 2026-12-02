@@ -1,0 +1,130 @@
+{
+  "startedAt": "2026-12-01T04:10:24.324Z",
+  "gitCommit": "3986da320547844ce4120953dfe38c9d517ec229",
+  "gitClean": true,
+  "manifest": {
+    "builds": {
+      "multisig-v8": "691c313dcced96ef79981dbd1a60f63bdb100120810acf8234af73264d05a1aa",
+      "tariff-registry-v1": "072dbc661c75f29342089750803777719808b9b83c98d8f9f21cf34e685fde43",
+      "tariff-registry-v1-ceremony": "cab2a30af6e79b43fc9320b91ab710f99699a679a4ddb689f245af0e2e68b6a9",
+      "ebt-v8": "f33e798038f402b5bbf8775a199c941df03e67fe2dfbedd202eb1e4579e15396",
+      "ebt-v8-ceremony": "5d8f567ddeb4cae6a0e4d80de24f7b6846e264362860c4a4e6df1977d4f4fcf8",
+      "living-dividend-v3": "6115257c515b88664fb32245db56858ea824e70d37b2b6b5d69e49d3de279959"
+    },
+    "deployCode": {
+      "tooling/deploy/deploy-suite.mjs": "7360b9d2d0860d438378d9f154938e4fdbc988045093e3abb8501d949bff3d56",
+      "tooling/deploy/network.mjs": "cd47b382a82a513a2035c40385752a311aef765ac15b222387bfa9070d095fd4",
+      "tooling/deploy/finalize.mjs": "dce85202097ee40c50f40cdd383e0c87c92eef7d87e95bdba8fa36cd246738de",
+      "tooling/council/council-keys-guard.mjs": "b45e89d0ca9f4e0c9d384f22c28ebccf43910282af7499381210247f313af509",
+      "tooling/midnight-providers.mjs": "eac9fe7593db2120e8d8db28a7fe5b020d608cd6b423a5f7750ced2a13b3e7b6",
+      "tooling/proving/serial-proof-provider.mjs": "5d71d659446894884eecc09b606ddda7f18a15bc447990477b1552d7a5e0e229"
+    }
+  },
+  "proofServerResetPerProof": true,
+  "network": "undeployed",
+  "proofServerRestartedAt": "2026-12-01T04:10:23.654Z",
+  "stages": [
+    {
+      "stage": "council",
+      "ok": true,
+      "seconds": 88
+    },
+    {
+      "stage": "tariff",
+      "ok": true,
+      "seconds": 1198
+    },
+    {
+      "stage": "ebt",
+      "ok": true,
+      "seconds": 767
+    },
+    {
+      "stage": "settle",
+      "ok": true,
+      "seconds": 115
+    },
+    {
+      "stage": "ld",
+      "ok": true,
+      "seconds": 335
+    },
+    {
+      "stage": "settle",
+      "ok": true,
+      "seconds": 115
+    },
+    {
+      "stage": "claim",
+      "ok": true,
+      "seconds": 65
+    },
+    {
+      "stage": "service",
+      "ok": true,
+      "seconds": 365
+    },
+    {
+      "stage": "relay",
+      "ok": true,
+      "seconds": 199
+    },
+    {
+      "stage": "watcher",
+      "ok": true,
+      "seconds": 115
+    },
+    {
+      "stage": "FAILED",
+      "error": "CHIP_NOT_REGISTERED: refusing before submit"
+    }
+  ],
+  "result": "fail",
+  "error": "CHIP_NOT_REGISTERED: refusing before submit",
+  "finishedAt": "2026-12-01T05:12:55.666Z",
+  "gateResults": {
+    "DG-1": "not-run",
+    "DG-1b": "not-run",
+    "DG-3b": "not-run",
+    "DG-4": "not-run",
+    "DG-3": "not-run",
+    "DG-8": "not-run",
+    "DG-1c": "not-run"
+  },
+  "gate": {
+    "DG-1": {
+      "result": "not-run",
+      "steps": []
+    },
+    "DG-1b": {
+      "result": "not-run",
+      "steps": []
+    },
+    "DG-3b": {
+      "result": "not-run",
+      "steps": []
+    },
+    "DG-4": {
+      "result": "not-run",
+      "steps": []
+    },
+    "DG-3": {
+      "result": "not-run",
+      "steps": []
+    },
+    "DG-8": {
+      "result": "not-run",
+      "steps": []
+    },
+    "DG-1c": {
+      "result": "not-run",
+      "steps": []
+    }
+  },
+  "addresses": {
+    "council": "d9e3e5d751a4d61a3bd562d72933f3d71334714f692151400c46059f5f20ffb1",
+    "tariffRegistry": "d95c0d9ea3454ab5ab946f67ce6cb4643d69675163db89fd0db9be13d4712da4",
+    "ebt": "20179d8761e0dd97b323c933efd8f2e1e87ceb7fb1c9747be9cd6e5a8a0c85b6",
+    "livingDividend": "f51f207c63261a50286b10fea92815c02a7acc6d8ca19df77ba62235f2d1ef64"
+  }
+}

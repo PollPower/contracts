@@ -71,6 +71,8 @@ async function setup() {
       OWNER.pk, HAT.pk, { bytes: c.addressBytes },
       { bytes: b32(0x21) }, { bytes: b32(0x23) }, ESCROW.pk, { bytes: b32(0xa4) },
     ], {}, { world });
+    // Ultrareview #3: redeem / manualReissue times must be recent: block time = NOW.
+    e.setTime(NOW);
     return Object.assign(e, { mod, council: c, approveCouncil: (h, slots) => approve(h, slots, c) });
   };
   return { mod, e: await deployEbt(), deployEbt, deployCouncil, approve, council };
@@ -97,7 +99,7 @@ const hatMsg = (mod, target, f = HAT_FIELDS) => {
 // settle with fields f, an honest chip part for (c, f) unless `chip` overrides it, and HAT signature `sig`.
 const settle = (c, sig, f = HAT_FIELDS, chip = {}) => c.call('settle',
   ...settleHatArgs(f, { ...chipPart(c.mod, c, f), ...chip, hatSig: sig }),
-  b32(0), b32(0), 0n, 1n, [b32(0), b32(0), b32(0), b32(0)], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
+  [b32(0), b32(0), b32(0), b32(0)], [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n],
   0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, NOW);
 const BAD_HAT = /Bad HAT signature/;
 const HAT_ACCEPTED = /PRODUCER_NOT_ATTESTED/; // the next check after the signature
@@ -188,15 +190,21 @@ const TP = { scheduleId: b32(0x31), classPath: b32(0x32), epoch: 1n, fiatValueAt
 const RE = { producerKey: b32(0x41), producerAddr: { bytes: b32(0x42) }, amount: 1000n };
 const reissueMsg = (mod, target, seq, r = RE) =>
   mod.pureCircuits.reissueMessage(target.addressBytes, r.producerKey, r.producerAddr, r.amount, seq);
-// manualReissue's argument order is (..., currentTime, authoritySig, ownerSig); the
-// owner signs the arguments before authoritySig.
+// manualReissue's argument order is (..., currentTime, executedAt, authoritySig,
+// ownerSig); the owner signs the arguments before authoritySig (executedAt included).
 const councilHashFor = (c, args) => c.mod.pureCircuits.councilReissueHash(c.addressBytes, ...args);
 // Approves the reissue in the council first (unless opts.council === false), then calls it.
+// Ultrareview #3: executedAt (recent; drives the cooldown) follows currentTime; the
+// council approves the args without it. Block time is moved to `time` first.
 const reissueCall = async (c, coSig, time = NOW, r = RE, opts = {}) => {
-  const args = [r.producerKey, r.producerAddr, r.amount, 1n, b32(0x43), TP, time];
-  if (opts.council !== false) await (opts.approve ?? c.approveCouncil)(councilHashFor(c, args), opts.slots);
+  const approved = [r.producerKey, r.producerAddr, r.amount, 1n, b32(0x43), TP, time];
+  if (opts.council !== false) await (opts.approve ?? c.approveCouncil)(councilHashFor(c, approved), opts.slots);
+  c.setTime(time);
+  const args = [...approved, time];
   return c.call('manualReissue', ...args, coSig, signOwnerAction(c.mod, c, 'manualReissue', args, { sk: OWNER.sk }));
 };
+// Cooldown + TIME_SKEW (ultrareview #3): the earliest next reissue after one at NOW.
+const NEXT_REISSUE = NOW + 3600n + 3600n;
 const NO_COSIG = /Reissue requires authority co-signature/;
 
 test('C1c-EBT-M1 (negative, PoC): a lying witness and a garbage co-signature cannot reissue', { skip }, async () => {
@@ -232,8 +240,8 @@ test('C1c-EBT-M5: owner + meter-authority co-signature reissues once; the co-sig
   assert.equal(e.ledger().reissuanceCount, 1n);
   assert.equal(e.ledger()._totalSupply, RE.amount);
   // Same co-signature after the cooldown: the sequence number moved on.
-  await assert.rejects(reissueCall(e, coSig, NOW + 3600n), NO_COSIG);
-  await reissueCall(e, signMessage(reissueMsg(mod, e, 1n), HAT.sk), NOW + 3600n);
+  await assert.rejects(reissueCall(e, coSig, NEXT_REISSUE), NO_COSIG);
+  await reissueCall(e, signMessage(reissueMsg(mod, e, 1n), HAT.sk), NEXT_REISSUE);
   assert.equal(e.ledger().reissuanceCount, 2n);
 });
 
@@ -284,18 +292,17 @@ test('C1c-EBT-RC5 (negative): an executed approval cannot be replayed', { skip }
   const args = [RE.producerKey, RE.producerAddr, RE.amount, 1n, b32(0x43), TP, NOW];
   assert.equal(e.ledger()._consumedCouncilActions.member(councilHashFor(e, args)), true);
   // Same reissue again (fresh co-signature for the next seq), approval reused: refused.
-  await assert.rejects(reissueCall(e, goodCoSig(mod, e, 1n), NOW, RE, { council: false }), /cooldown|Action already executed/);
+  // Since ultrareview 2026-12-01 the proposal-order guard (its time is not
+  // after the last applied one) refuses it first; the consumed-action record
+  // stays as the second line.
+  await assert.rejects(reissueCall(e, goodCoSig(mod, e, 1n), NOW, RE, { council: false }), /COUNCIL_ACTION_OUT_OF_ORDER|cooldown|Action already executed/);
 });
 
 // ---------------------------------------------------------------- redeem ---
 
-const ESC = { float: 1_000_000n, outstanding: 0n, epoch: NOW };
+const ESC = { float: 1_000_000n, outstanding: 1000n, epoch: NOW };
 const escrowMsg = (mod, target, a = ESC) =>
   mod.pureCircuits.escrowMessage(target.addressBytes, a.float, a.outstanding, a.epoch);
-const giveBalance = (c, amount) => {
-  const raw = RTlib.rawTokenType(padTag('pollpower:ebt:v8:epoch1'), c.address);
-  c.setBalance(new Map([[{ tag: 'unshielded', raw }, amount]]));
-};
 const redeemKes = (c, sig, a = ESC, time = NOW, amount = 10n) => c.call('redeem',
   amount, b32(0x51), b32(0x52), 0n, TP, a.float, a.outstanding, a.epoch, sig, time);
 const BAD_ESC = /ESCROW_ATTESTATION_SIG_INVALID/;
@@ -303,7 +310,10 @@ const BAD_ESC = /ESCROW_ATTESTATION_SIG_INVALID/;
 async function funded() {
   const s = await setup();
   await reissueCall(s.e, signMessage(reissueMsg(s.mod, s.e, 0n), HAT.sk)); // supply 1000
-  giveBalance(s.e, 1000n);
+  // Ultrareview #2: the council sets the KES rate (2 KES per EBT). Ultrareview #1:
+  // EBT's own balance no longer matters (redeem takes the caller's tokens).
+  await s.e.approveCouncil(s.mod.pureCircuits.councilKesRateHash(s.e.addressBytes, 2n, NOW));
+  await s.e.call('setKesRedemptionRate', 2n, NOW);
   return s;
 }
 

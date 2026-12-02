@@ -9,8 +9,12 @@
 //
 // laneAccrual recomputes what the lane has accrued from the public settle
 // events with the contract's own apportionment (largest remainder over the
-// class split + lanes); reconcile() reports accrued / remitted / outstanding
-// and refuses a log that claims more than accrued.
+// class split + lanes), each event with the split, lane set and lane
+// registration that settle actually used (ultrareview 2026-12-01 #2, #3);
+// reconcile() reports accrued / remitted / outstanding and refuses a log that
+// claims more than accrued. reconcileWithChain() also reads EBT's
+// _offchainRemitAccrued and refuses if it disagrees with the recompute of the
+// events settled while the lane was off-chain (review 2026-11-29).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -59,15 +63,78 @@ export function createRemittanceLog(/** @type {string} */ file) {
 }
 
 /**
- * The lane's accrued slice over settle events { id, amount } (amount = minted,
- * floor(uWh / 1000)), apportioned as settle does: slicesFor(amount,
- * [producer, ops, ld, dao, ...lanes]).
- * @param {{ events: { id: number, amount: bigint }[], bps: { producer: bigint, ops: bigint, ld: bigint, dao: bigint, lanes: bigint[] }, laneIndex: number }} p
+ * @typedef {{ producer: bigint, ops: bigint, ld: bigint, dao: bigint, lanes: bigint[] }} SettleBps
+ * @typedef {{ id: number, amount: bigint, bps: SettleBps, laneIndex: number | null,
+ *             remittanceMode: bigint | number, registration?: string | number }} LaneSettleEvent
+ *   One settle, as that settle ran (ultrareview 2026-12-01 #2, #3):
+ *   - amount: minted, floor(uWh / 1000);
+ *   - bps: the class split and the live lanes' bps in that settle's slot order
+ *     (from the settle transaction's arguments; they change with a retune or a
+ *     lane add / retire);
+ *   - laneIndex: this lane's slot in bps.lanes, or null when the lane was not
+ *     in that settle (not yet live, or retired);
+ *   - remittanceMode: the lane's mode under the registration that settle used
+ *     (a retired lane key can be re-registered with another mode);
+ *   - registration: an id for that registration (e.g. its registry action
+ *     seq), for the per-registration breakdown.
  */
-export function laneAccrual({ events, bps, laneIndex }) {
-  const vec = [bps.producer, bps.ops, bps.ld, bps.dao, ...bps.lanes];
-  const byEvent = [...events].sort((a, b) => a.id - b.id).map((e) => ({ id: e.id, lane: slicesFor(BigInt(e.amount), vec)[4 + laneIndex] }));
-  return { byEvent, total: byEvent.reduce((s, e) => s + e.lane, 0n), throughEventId: byEvent.at(-1)?.id ?? -1 };
+
+/**
+ * The lane's accrued slice over settle events, apportioned as settle does:
+ * slicesFor(amount, [producer, ops, ld, dao, ...lanes])[4 + laneIndex], with
+ * each event's own vector. offchainTotal counts only events settled while the
+ * lane was off-chain (remittanceMode != 1): what EBT accrues in
+ * _offchainRemitAccrued.
+ * @param {{ events: LaneSettleEvent[] }} p
+ */
+export function laneAccrual({ events }) {
+  const byEvent = [...events].sort((a, b) => a.id - b.id).map((e) => {
+    const bad = (/** @type {string} */ m) => { throw new Error(`event ${e.id}: ${m}`); };
+    if (!e.bps || !Array.isArray(e.bps.lanes)) bad('bps (the split and lanes this settle used) is required');
+    if (e.laneIndex === undefined) bad('laneIndex (this lane\'s slot in that settle, or null) is required');
+    if (e.remittanceMode === undefined) bad('remittanceMode (the lane\'s mode under the registration that settle used) is required');
+    if (e.laneIndex !== null && !(Number.isInteger(e.laneIndex) && e.laneIndex >= 0 && e.laneIndex < e.bps.lanes.length)) {
+      bad(`laneIndex ${e.laneIndex} is not one of its ${e.bps.lanes.length} lanes`);
+    }
+    const vec = [e.bps.producer, e.bps.ops, e.bps.ld, e.bps.dao, ...e.bps.lanes];
+    const lane = e.laneIndex === null ? 0n : slicesFor(BigInt(e.amount), vec)[4 + e.laneIndex];
+    return { id: e.id, lane, offchain: BigInt(e.remittanceMode) !== 1n, registration: String(e.registration ?? '') };
+  });
+  /** @type {Record<string, { total: bigint, offchain: bigint }>} */
+  const byRegistration = {};
+  for (const e of byEvent) {
+    const r = (byRegistration[e.registration] ??= { total: 0n, offchain: 0n });
+    r.total += e.lane;
+    if (e.offchain) r.offchain += e.lane;
+  }
+  return {
+    byEvent,
+    total: byEvent.reduce((s, e) => s + e.lane, 0n),
+    offchainTotal: byEvent.reduce((s, e) => s + (e.offchain ? e.lane : 0n), 0n),
+    byRegistration,
+    throughEventId: byEvent.at(-1)?.id ?? -1,
+  };
+}
+
+/**
+ * Review 2026-11-29 (#4): reconcile against the chain. EBT's
+ * _offchainRemitAccrued[laneKey] is the cumulative off-chain slice of every
+ * settle while the lane was off-chain (remittanceMode != 1; VNEXT-DESIGN 2.3a),
+ * across every registration of the key; it is never cleared. It must equal
+ * the recompute's offchainTotal, or the event list is incomplete (indexer
+ * lag, a missed event) or an event's split, lanes or mode are wrong: refused
+ * (ACCRUAL_MISMATCH). A key that was never off-chain has no entry (onChain:
+ * null). Remittance is owed on the whole accrual (both modes).
+ * @param {{ ledger: any, laneKey: Uint8Array, accrued: ReturnType<typeof laneAccrual>, records: any[] }} p
+ */
+export function reconcileWithChain({ ledger, laneKey, accrued, records }) {
+  const m = ledger._offchainRemitAccrued;
+  const onChain = m.member(laneKey) ? BigInt(m.lookup(laneKey)) : null;
+  if ((onChain ?? 0n) !== accrued.offchainTotal) {
+    throw new Error(`ACCRUAL_MISMATCH: _offchainRemitAccrued has ${onChain ?? 'no entry'}, the off-chain settle events recompute to `
+      + `${accrued.offchainTotal} (through event ${accrued.throughEventId}); refusing to reconcile`);
+  }
+  return { ...reconcile({ accrued, records }), onChain, offchainAccrued: accrued.offchainTotal, byRegistration: accrued.byRegistration };
 }
 
 /** Accrued vs remitted for one lane; refuses a log claiming more than accrued. */

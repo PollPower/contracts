@@ -4,10 +4,14 @@
 //     --key <file> --ebt <64-hex address> --nonce <EBT _ownerNonce> \
 //     --circuit <name> --args <args.json> [--build build/l9/ebt-v8]
 // args.json: the circuit's arguments before ownerSig (manualReissue: before
-// authoritySig), encoded with {"$bytes": hex} / {"$int": decimal}, e.g.
+// authoritySig), encoded with {"$bytes": hex} / {"$int": decimal}. manualReissue:
+// (producerKey, producerAddr, amount, reasonCode, evidenceHash, sourceTariffPath,
+//  currentTime = the council-approved proposal time, executedAt = now, which must
+//  be within TIME_SKEW (3600 s) of the block that includes the call), e.g.
 //   [{"$bytes":"41.."}, {"bytes":{"$bytes":"42.."}}, {"$int":"1000"}, {"$int":"1"},
 //    {"$bytes":"43.."}, {"scheduleId":{"$bytes":".."},"classPath":{"$bytes":".."},
-//     "epoch":{"$int":"1"},"fiatValueAtMint":{"$int":"2"}}, {"$int":"1795000000"}]
+//     "epoch":{"$int":"1"},"fiatValueAtMint":{"$int":"2"}}, {"$int":"1795000000"},
+//    {"$int":"1795021600"}]
 import fs from 'node:fs';
 import { decodeArg, loadEbtModule, signOwnerAction, sigToJson } from './owner-key-lib.mjs';
 

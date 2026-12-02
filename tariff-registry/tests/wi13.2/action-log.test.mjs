@@ -294,8 +294,9 @@ test('AL-T2 monotonicity: 10 mixed-kind emits; root changes & never rewinds; old
   // seq 7: register another lane (kind 1)
   doRegisterLane(fx, { scheduleId, laneKindByte: 2, leviedBy: authC, bpsShare: 300, effectiveEpoch: 4n, currentTime: 3_000_200n });
   roots.push(Buffer.from(registry.registryActionLogRoot));
-  // seq 8: retune a second class (kind 2)
-  doRetune(fx, { scheduleId, classPath: randomBytes(32), split: validSplit(), rate: refRate, nonceIn: 1n, currentTime: 3_000_300n });
+  // seq 8: retune a second class (kind 2); authB (400) is the live lane at epoch 2,
+  // and retuneClass requires statutory == live lanes (review 2026-11-29).
+  doRetune(fx, { scheduleId, classPath: randomBytes(32), split: validSplit({ producerShareBps: 6100, statutoryTotalBps: 400 }), rate: refRate, nonceIn: 1n, currentTime: 3_000_300n });
   roots.push(Buffer.from(registry.registryActionLogRoot));
   // seq 9: retire schedule (kind 3)
   doRetireSchedule(fx, { scheduleId, currentTime: 3_000_400n });

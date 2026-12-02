@@ -20,7 +20,7 @@ const b32 = (x) => new Uint8Array(32).fill(x);
 const SPLIT_L = { producerShareBps: 5700n, ldShareBps: 1000n, opsShareBps: 2000n, daoShareBps: 500n, operatorMarginBps: 500n, statutoryTotalBps: 300n };
 const laneFor = (w, o = {}) => ({
   scheduleId: w.scheduleId, laneKindByte: 1n, leviedBy: b32(0x71), bpsShare: 300n, remitAddress: b32(0x72),
-  basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 1n, remittanceMode: 1n, ...o,
+  basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 2n, remittanceMode: 1n, ...o,
 });
 const laneArgs = (l) => [l.scheduleId, l.laneKindByte, l.leviedBy, l.bpsShare, l.remitAddress, l.basis,
   l.applicabilityHash, l.statuteRefHash, l.effectiveEpoch, l.remittanceMode];
@@ -35,19 +35,15 @@ function bundle(w, amount, n) {
 }
 const plan = (w, f, s) => planSettleArgs({
   ebtModule: w.ebtMod, ledger: w.ebt.ledger(), fields: f, chip: s,
-  scheduleId: w.scheduleId, classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: T0,
+  epoch: w.tr.ledger()._currentEpoch, currentTime: T0,
 });
 
+// The lane registers (council), mirrors into EBT (after a sync: EBT predates
+// it), goes live at the next epoch, and the class is retuned to carry its
+// share (retuneClass requires statutory == live lanes) and re-mirrored.
 async function registerAndMirror(w, lane) {
-  await w.approve(registerLaneActionHash(w.tr.addressBytes, lane, w.tr.ledger()._currentEpoch, T0));
-  await w.tr.call('registerLane', ...laneArgs(lane), charterProof, T0);
-  w.syncTree();
-  const seq = w.entries.length - 1;
-  // EBT here predates the lane: sync its root mirror with the registry (fix #5; anyone can).
-  await w.sync();
-  const rec = findLane(w.tr.ledger(), lane.scheduleId, lane.leviedBy, lane.laneKindByte);
-  await w.ebt.call('mirrorRegisterLane', w.entries[seq], rec, w.tree.proof(seq));
-  return rec;
+  await w.addLiveLane(lane, SPLIT_L);
+  return findLane(w.tr.ledger(), lane.scheduleId, lane.leviedBy, lane.laneKindByte);
 }
 
 test('LN-1: council-approved lane registers, mirrors into EBT, and a planned settle pays its slice', { skip }, async () => {
@@ -57,7 +53,7 @@ test('LN-1: council-approved lane registers, mirrors into EBT, and a planned set
   assert.equal(rec.bpsShare, 300n);
   const { f, s } = bundle(w, 10_000n, 1);
   const args = plan(w, f, s);
-  assert.deepEqual(args[19], [300n, 0n, 0n, 0n], 'lane slice 3% of 10000 in slot 0');
+  assert.deepEqual(args[15], [300n, 0n, 0n, 0n], 'lane slice 3% of 10000 in slot 0');
   const before = w.ebt.ledger()._totalSupply;
   await w.ebt.call('settle', ...args);
   assert.equal(w.ebt.ledger()._totalSupply - before, 10_000n);
@@ -78,17 +74,23 @@ test('LN-3 (negative): with the lane live, a settle that drops or shorts the lan
   const { f, s } = bundle(w, 10_000n, 2);
   const args = plan(w, f, s);
   const dropped = [...args];
-  dropped[17] = [b32(0), b32(0), b32(0), b32(0)]; dropped[18] = [0n, 0n, 0n, 0n]; dropped[19] = [0n, 0n, 0n, 0n];
-  dropped[24] = args[24] + 300n;   // the lane's slice handed to the producer
+  dropped[13] = [b32(0), b32(0), b32(0), b32(0)]; dropped[14] = [0n, 0n, 0n, 0n]; dropped[15] = [0n, 0n, 0n, 0n];
+  dropped[20] = args[20] + 300n;   // the lane's slice handed to the producer
   await assert.rejects(w.ebt.call('settle', ...dropped), /LANE_SUM_MISMATCH/);
   const shorted = [...args];
-  shorted[19] = [200n, 0n, 0n, 0n]; shorted[24] = args[24] + 100n;
+  shorted[15] = [200n, 0n, 0n, 0n]; shorted[20] = args[20] + 100n;
   await assert.rejects(w.ebt.call('settle', ...shorted), /SLICE_OFF_POLICY|lane/i);
   await w.ebt.call('settle', ...args);   // the planned one still settles
 });
 
 test('LN-4 (negative): without the lane mirrored, the class statutory share blocks every settle', { skip }, async () => {
   const w = await settleWorld({ split: SPLIT_L });
+  // Lane registered and live, class retuned to carry it, but the lane never mirrored.
+  await w.registerLane(laneFor(w));
+  await w.advanceEpoch();
+  w.syncTree();
+  await w.sync();
+  await w.retuneAndMirror(SPLIT_L);
   const { f, s } = bundle(w, 10_000n, 3);
   assert.throws(() => plan(w, f, s), /LANE_SUM_MISMATCH/);
 });

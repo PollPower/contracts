@@ -163,7 +163,8 @@ test('C1c-TR-V6: the validator rotates only with council approval; the old key s
 // ----------------------------------------------------------- retuneClass ---
 
 const CLASS = b32(0xc1);
-const SPLIT = { producerShareBps: 5000n, ldShareBps: 500n, opsShareBps: 2500n, daoShareBps: 1000n, operatorMarginBps: 500n, statutoryTotalBps: 500n };
+// Statutory 0: the schedule has no live lanes, and retuneClass requires the live total (review 2026-11-29).
+const SPLIT = { producerShareBps: 5500n, ldShareBps: 500n, opsShareBps: 2500n, daoShareBps: 1000n, operatorMarginBps: 500n, statutoryTotalBps: 0n };
 const DIV = { quotient: 20n, remainder: 0n }; // 100 * 2000 / 10000
 
 async function registered() {
@@ -176,8 +177,11 @@ async function registered() {
 }
 const retuneHash = (P, target, sid, split, rate, nonce, time = NOW) =>
   P.retuneAuthHash(target.addressBytes, sid, CLASS, split, rate, target.ledger()._currentEpoch, nonce, time);
-const retune = (target, sid, pk, sig, { split = SPLIT, rate = 110n, nonce = 1n } = {}) =>
-  target.call('retuneClass', sid, CLASS, split, rate, pk, sig, nonce, NOW, DIV, DIV);
+// Ultrareview #3: retuneClass needs a recent currentTime, so block time = NOW.
+const retune = (target, sid, pk, sig, { split = SPLIT, rate = 110n, nonce = 1n } = {}) => {
+  target.setTime(NOW);
+  return target.call('retuneClass', sid, CLASS, split, rate, pk, sig, nonce, NOW, DIV, DIV);
+};
 const BAD_OP = /RETUNE_OPERATOR_SIG_INVALID/;
 
 test('C1c-TR-O1 (negative, PoC): a lying witness and a garbage operator signature cannot retune', { skip }, async () => {

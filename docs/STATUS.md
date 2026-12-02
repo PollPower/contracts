@@ -3,7 +3,17 @@
 Branch `wi16-ledger9`. Updated at the end of each task.
 Last update: 2026-11-24 (night JST), pre-devnet questions answered (design doc "Settle / reissue Q&A"): on-chain chip registry (council-gated) + chip-nonce replay set; reissue token hashed with expiry; devnet chip guard. Next: step 4 item 4, devnet scripts + LD v3 relayer.
 
-## Preprod deploy (2026-11-26)
+## Preprod redeploy (2026-12-02)
+
+The 2026-11-26 suite below is **superseded**: after the internal review (ultrareview fixes on
+`fix/ultrareview-ledger9`), the ceremony deployed and finalized a new suite from `f3e716b`
+(builds matched devnet pass `2026-12-01T10-51-34-541Z`): Multisig v8 `8dd65bbb...0fbc`,
+TariffRegistry v1 `fcdf80e7...e694`, EBT v8 `eebfc9dc...1347`, Living Dividend v3
+`976d566a...639e` (full addresses in DEPLOYMENTS.md). All four `checkFinalized`; deploy weights
+50.1%, 50.2%, 43.7%, 47.4% of one block. Living Dividend bound by council action (EBT op 0,
+2 of 3 ring approvals, executed and verified read-only). G16 is still to run.
+
+## Preprod deploy (2026-11-26, superseded)
 
 **Deployed and finalized on Midnight Preprod, 05:43-06:03 UTC** (ceremony run by
 Garrett; nothing else deployed): Multisig v8 `4a76f8a6...56d4`, TariffRegistry v1
@@ -252,6 +262,18 @@ after KYC; everything above undeployed.
   `docs/devnet-passes/2026-11-25T13-46-10-951Z-pass.json`. Merged into `wi16-ledger9` on 2026-11-26, before Preprod, at Garrett's request; the reviewed state is tag `review-base` (`f72ff34`).
 - **The ring key behind the July fragment is retired: never in any new council.**
 - **Pre-mainnet: decide stale-lane tolerance (CAL-vNext-M1); not a Preprod blocker.**
+- **Before mainnet (Garrett 2026-12-01): escrow redemption liveness.** EBT v8
+  keeps one KES-redemption running total (`_escrowRedeemedTotal`). It restarts
+  only on a snapshot whose epoch is at least `TIME_SKEW` (3600 s) after the
+  latest redemption stamp (`_escrowLastRedeemAt`). Under steady KES traffic
+  with gaps under an hour, it never restarts; once it reaches the attested
+  outstanding, KES redemptions stop until a quiet hour passes.
+  - Fix before mainnet: the attestor signs a redemption counter (for example,
+    the `_redemptionCount` or `_totalRedeemed` its snapshot already includes)
+    and redeem subtracts only what landed after it. That removes the
+    quiet-hour reset; it is a change to the attestor's message.
+  - Until then, the attestor takes snapshots during quiet periods
+    (`docs/JOI-HANDOFF.md`, Escrow attestor).
 - **Pre-mainnet (Garrett 2026-11-26): K7/K8 recipients are single wallets; mainnet needs treasury custody.** (EBT `operationsRecipient` / `daoRecipient` have no setter: fixed for the contract's life.)
 - **Pre-mainnet: the charter "empty root" (`4219f045...`) is not empty.** It is the depth-12 tree whose every leaf is the leaf hash of node ID `0x00..00`, so node ID 0 passes the charter check under it (schedule registration still needs the validator signature and council approval). A truly empty charter is a root with no known preimage (e.g. 32 zero bytes).
 - **Mainnet gate (Garrett 2026-11-26): the reference rate must be council-updatable (2-of-3, with a delay) or the band must follow the current rate; design it before mainnet.**
@@ -566,7 +588,8 @@ claim with a view call and a minting call. No fix grows a verifier key past
 ### Environment notes
 
 Host and workstation notes are kept in the private ops repository
-(`PollPower/ops`, private).
+(`PollPower/ops`, private). Worktrees share one `node_modules`: never remove
+a folder holding a link into it (`docs/runbooks/worktrees.md`).
 
 ## Open decisions
 

@@ -30,7 +30,7 @@ test('T13 five lanes overflow the 4-wide vector, then recover', () => {
   });
   doRetuneClass(sc.fx, {
     scheduleId: sc.scheduleId, classPath: sc.classPath,
-    split: statutorySplit(800), rate: sc.refRate, nonceIn: 1n, currentTime: 2_100_000n,
+    split: statutorySplit(800), rate: sc.refRate, nonceIn: 2n, currentTime: 2_100_000n,   // nonce 1 of epoch 2: the scenario's retune
   });
   warmMirror(sc.ebt, sc.fx);
 

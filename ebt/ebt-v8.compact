@@ -62,8 +62,10 @@
 // (inclusion proof) and verifies it against `_registryActionLogRootMirror`
 // before touching the mirror. A fabricated LaneRecord hashes to a different
 // leaf and the proof-verify assert fails (design §3.4(c)). LANE_MIRROR_STALE
-// fires at settle when a mirrored lane's writeActionSeq falls outside a bounded
-// window of `_registryActionLogHeadSeqMirror` (design §3.3).
+// fires at settle when a mirrored lane's writeActionSeq is not the lane's last
+// change in the registry, and CLASS_MIRROR_STALE when the class mirror is not
+// at the class's last retune (both read live through TariffRegistry.settleView;
+// ultrareview #4, review 2026-11-29).
 //
 // The mirror-write circuits are PUBLIC (design §7.7): any honest actor can
 // repair the mirror. Auth is entirely on the event proof. The two trust-anchor
@@ -93,8 +95,20 @@ struct ActionLogAnchor {
   root:  Bytes<32>,
   count: Uint<64>,
 }
+// Ultrareview #6(a)/#7/#4/#5 (Garrett 2026-11-29): settle reads the registry's
+// current epoch, the schedule's liveness, its lane total and each lane's last
+// change live, in one witness-free call (TariffRegistry.settleView).
+struct SettleView {
+  epoch:        Uint<64>,
+  scheduleLive: Boolean,
+  laneTotalBps: Uint<32>,
+  seq0: Uint<64>, seq1: Uint<64>, seq2: Uint<64>, seq3: Uint<64>,
+  classSeq: Uint<64>,   // review 2026-11-29 (C): the class's last retune
+}
 contract TariffRegistryAnchor {
   circuit actionLogAnchor(): ActionLogAnchor;
+  circuit settleView(scheduleId: Bytes<32>, classPath: Bytes<32>,
+                     k0: Bytes<32>, k1: Bytes<32>, k2: Bytes<32>, k3: Bytes<32>): SettleView;
 }
 
 
@@ -104,22 +118,37 @@ contract TariffRegistryAnchor {
 // on the offline harness so tests can run; none of them resolves a CAL-n value.
 // =============================================================================
 
-// CAL-vNext-M1 — mirror stale tolerance (registry-event-count window) for the
-// LANE_MIRROR_STALE guard (design §3.3). Design DRAFT is 4; the literal below is
-// a NON-AUTHORITATIVE compilable scaffold (64) — like the registry's
-// CAL-13.2-D=24, this is NOT a resolution of CAL-vNext-M1.
-// TODO(calibration): CAL-vNext-M1 — Garrett + supervising session.
-pure circuit CAL_MIRROR_STALE_TOLERANCE(): Uint<64> { return 64 as Uint<64>; }
+// CAL-vNext-M1 (mirror stale tolerance) is gone (ultrareview #4, Garrett
+// 2026-11-29): settle requires each lane's mirror to be at the lane's own last
+// registry change exactly (TariffRegistry.settleView), not within a window of
+// the registry-wide head.
 
 // CAL-vNext-M2 — escrow-attestation stale tolerance (seconds) for the
 // ESCROW_ATTESTATION_STALE guard in redeem (design §6.2 step 5). Scaffold.
 // TODO(calibration): CAL-vNext-M2 — Garrett + supervising session.
 pure circuit CAL_ESCROW_STALE_TOLERANCE(): Uint<64> { return 3600 as Uint<64>; }
 
+// Ultrareview #3: how old a caller-supplied time may be (seconds) where it is a
+// freshness or cooldown reference (redeem, manualReissue executedAt). Must match
+// TariffRegistry's TIME_SKEW(). The time is fixed when the caller signs, before
+// proving, so this covers prove + balance + submit + inclusion on a busy host
+// (proving alone: ~5 min quiet, 15+ min busy) plus one re-prove after a failed
+// submission, with margin: 3600 s. Cost: a stored time may be up to an hour old,
+// and cooldowns run up to TIME_SKEW() past their nominal length.
+// TODO(calibration): Garrett.
+pure circuit TIME_SKEW(): Uint<64> { return 3600 as Uint<64>; }
+
 // CAL-2 — fiatValueAtMint sanity band (WI-06 CAL-2). Scaffold floor/ceil.
 // TODO(calibration): CAL-2 — bounds fiatValueAtMint at settle and redeem.
 pure circuit CAL_2_FIAT_FLOOR(): Uint<64> { return 1 as Uint<64>; }
 pure circuit CAL_2_FIAT_CEIL():  Uint<64> { return 1000000000 as Uint<64>; }
+
+// Ultrareview #10: mirror-write proofs are accepted against the roots of the
+// last REGISTRY_ROOT_WINDOW() root-changing syncs, not only the latest one, so
+// an append + sync racing a keeper's in-flight proof does not invalidate it.
+// Garrett 2026-11-29: 64, so a proof survives a burst of retunes (up to
+// TIME_SKEW / RETUNE_MIN_INTERVAL_S = 60) during a slow prove.
+pure circuit REGISTRY_ROOT_WINDOW(): Uint<64> { return 64 as Uint<64>; }
 
 // Registry action-log Merkle depth. MUST equal WI-13.2 ACTION_LOG_DEPTH.
 // TODO(calibration): CAL-13.2-D — leave 24 in lockstep with the registry; this
@@ -169,7 +198,8 @@ struct RedemptionEntry {
   tpScheduleId:      Bytes<32>,
   tpClassPath:       Bytes<32>,
   tpEpoch:           Uint<64>,
-  tpFiatValueAtMint: Uint<64>,
+  tpFiatValueAtMint: Uint<64>,   // the caller's claim (audit only; does not price KES)
+  kesRate:           Uint<64>,   // ultrareview #2: council rate applied (0 for KWH)
 }
 
 // --- net-new for vNext -----------------------------------------------------
@@ -184,6 +214,13 @@ struct ChipRecord {
   producerKey:  Bytes<32>,
   producerAddr: Bytes<32>,
   active:       Boolean,
+  // Ultrareview #6(a): the tariff this chip settles under, bound by the council
+  // at registration (settle takes no schedule / class input).
+  scheduleId:   Bytes<32>,
+  classPath:    Bytes<32>,
+  // Review 2026-11-29: the council proposal time of the last change applied
+  // (register / revoke); an older approved change is refused.
+  setAt:        Uint<64>,
 }
 
 struct TariffPath {
@@ -222,8 +259,8 @@ struct LaneRecord {
 }
 
 // Mirror value: the raw LaneRecord + the registry action-seq it was written
-// from (design §7.2 MirroredLaneRecord). writeActionSeq drives the §3.3
-// LANE_MIRROR_STALE freshness check.
+// from (design §7.2 MirroredLaneRecord). settle requires writeActionSeq to be
+// the lane's last registry change (LANE_MIRROR_STALE).
 struct MirroredLaneRecord {
   record:         LaneRecord,
   writeActionSeq: Uint<64>,
@@ -308,6 +345,11 @@ export ledger producerAttestations: Map<Bytes<32>, AttestationStatus>;
 export ledger reissuanceCount: Counter;
 export ledger reissuanceLog: Map<Uint<64>, ReissuanceEntry>;
 export ledger _lastReissueTime: Uint<64>;
+// Ultrareview 2026-12-01 (#1): the council proposal time (currentTime) of the
+// reissue last applied; an older or equal approved reissue is refused
+// (COUNCIL_ACTION_OUT_OF_ORDER), so a superseded approval is dead once a newer
+// one runs. The block-time cooldown (_lastReissueTime) does not do this.
+export ledger _lastReissueApprovedAt: Uint<64>;
 
 export ledger _redemptionCount: Counter;
 export ledger _redemptionLog: Map<Uint<64>, RedemptionEntry>;
@@ -328,6 +370,9 @@ export ledger _livingDividendAddress: Maybe<ContractAddress>;
 export ledger _registeredLanesMirror:        Map<Bytes<32>, MirroredLaneRecord>;
 // WI16-E-1: the whole class split is mirrored; settle must use it.
 export ledger _classSplitMirror: Map<Bytes<32>, SplitShares>;
+// Ultrareview #6(a): classKey -> the class's rateFiatPerKwh from the same
+// retune event; settle's fiatValueAtMint.
+export ledger _classRateMirror: Map<Bytes<32>, Uint<64>>;
 // WI16-E-2: last applied registry actionSeq per mirrored item.
 export ledger _mirrorSeq: Map<Bytes<32>, Uint<64>>;
 export ledger _scheduleLiveMirror:           Map<Bytes<32>, Boolean>;
@@ -339,13 +384,45 @@ export ledger _registryActionLogHeadSeqMirror: Uint<64>;
 // the constructor), and the registry's entry count at the last sync.
 export sealed ledger _registry: TariffRegistryAnchor;
 export ledger _registryActionLogCountMirror: Uint<64>;
+// Ultrareview #10: recent synced roots (sync index <-> root), pruned to the window.
+export ledger _rootSyncCount: Counter;
+export ledger _rootBySync: Map<Uint<64>, Bytes<32>>;
+export ledger _syncOfRoot: Map<Bytes<32>, Uint<64>>;
 
 // Escrow solvency-attestation signer (design §6.4). Rotated via a multisig
 // setter (same shape as meter-authority rotation).
 export ledger _escrowAttestorPubkey: JubjubPoint;   // WI16-C-1c
+// Review 2026-11-29 (#2): the council proposal time of the attestor rotation
+// last applied; an older approved rotation is refused (COUNCIL_ACTION_OUT_OF_ORDER).
+export ledger _escrowAttestorSetAt: Uint<64>;
+// Ultrareview #3, review 2026-11-29 (#1), ultrareview 2026-12-01 (#4): EBT
+// redeemed for KES since the last snapshot that provably includes every
+// redemption counted (EBT base units). ONE total across epochs: a per-epoch
+// total missed redemptions landing under an older epoch after a newer
+// snapshot. Never exceeds the attested outstanding EBT of the epoch in use.
+export ledger _escrowRedeemedTotal: Uint<128>;
+// The latest currentTime of any KES redemption (a max, not the last one to
+// land). Each landed before block time _escrowLastRedeemAt + TIME_SKEW(), so a
+// snapshot epoch at or after that includes all of them; only such an epoch
+// restarts _escrowRedeemedTotal.
+export ledger _escrowLastRedeemAt: Uint<64>;
+// Garrett 2026-11-29: the newest attestationEpoch accepted; an older attestation
+// is refused once a newer one has been used (ESCROW_ATTESTATION_SUPERSEDED).
+export ledger _latestEscrowEpoch: Uint<64>;
+// Ultrareview #2: KES paid per EBT on a KES redemption, set by the council
+// (setKesRedemptionRate). 0 = not set: KES redemptions are refused.
+export ledger _kesRedemptionRate: Uint<64>;
+// Review 2026-11-29: the council proposal time of the rate last applied; an
+// older approved rate is refused (COUNCIL_ACTION_OUT_OF_ORDER).
+export ledger _kesRateSetAt: Uint<64>;
 
 // settle audit log carrying per-coin TariffPath (design §2.3 / §5.2 step 15).
 export ledger _settleLog: Map<Uint<64>, SettleEntry>;
+
+// Ultrareview #8: statutory slices of off-chain-remit lanes (remittanceMode !=
+// 1) are never minted; they are owed in fiat off-chain. Accrued here per lane
+// (laneKey -> base units) and kept OUT of _totalSupply.
+export ledger _offchainRemitAccrued: Map<Bytes<32>, Uint<128>>;
 
 // Transient Merkle-climb accumulator for EventProof reconstruction (locals are
 // immutable across for-loop iterations; matches the registry's _actionLogClimb
@@ -428,6 +505,13 @@ export pure circuit hatMessage(
   ]);
 }
 
+// Ultrareview #3: a caller-supplied time that is neither in the future nor
+// older than TIME_SKEW().
+circuit requireRecent(t: Uint<64>): [] {
+  assert(disclose(blockTimeGte(disclose(t))), "timestamp cannot be in the future");
+  assert(disclose(blockTimeLt(disclose((t + TIME_SKEW()) as Uint<64>))), "STALE_TIMESTAMP");
+}
+
 circuit b8(x: Bytes<32>): Vector<32, Uint<8>> {
   return x as Vector<32, Uint<8>>;
 }
@@ -482,13 +566,16 @@ export pure circuit ownerDigest_execOwnerOp(
   ]);
 }
 
+// Ultrareview #3: + executedAt (the recent execution time; currentTime is the
+// council-approved proposal time).
 export pure circuit ownerDigest_manualReissue(
   producerKey: Bytes<32>, producerAddr: UserAddress, amount: Uint<128>, reasonCode: Uint<8>,
-  evidenceHash: Bytes<32>, sourceTariffPath: TariffPath, currentTime: Uint<64>,
+  evidenceHash: Bytes<32>, sourceTariffPath: TariffPath, currentTime: Uint<64>, executedAt: Uint<64>,
 ): Bytes<32> {
-  return persistentHash<Vector<7, Bytes<32>>>([
+  return persistentHash<Vector<8, Bytes<32>>>([
     producerKey, producerAddr.bytes, (amount as Field) as Bytes<32>, (reasonCode as Field) as Bytes<32>,
     evidenceHash, persistentHash<TariffPath>(sourceTariffPath), (currentTime as Field) as Bytes<32>,
+    (executedAt as Field) as Bytes<32>,
   ]);
 }
 
@@ -667,8 +754,24 @@ circuit verifyEventProof(entry: RegistryActionEntry, proof: EventProof): [] {
          "EVENT_PROOF_INVALID");
   const reconstructedRoot = reconstructActionLogRoot(
     proof.payloadHash, proof.merkleProof, proof.merkleSiblings);
-  assert(disclose(reconstructedRoot) == _registryActionLogRootMirror,
-         "EVENT_PROOF_INVALID");
+  // Ultrareview #10: any root in the recent-sync window (see REGISTRY_ROOT_WINDOW).
+  assert(_syncOfRoot.member(disclose(reconstructedRoot)), "EVENT_PROOF_INVALID");
+}
+
+// Ultrareview #10: remember a newly synced root; forget the one that falls out
+// of the window. Roots only change when the registry's count grows, so each
+// root is recorded once.
+circuit recordSyncedRoot(root: Bytes<32>): [] {
+  const r = disclose(root);
+  const i = _rootSyncCount.read() as Uint<64>;
+  _rootBySync.insert(i, r);
+  _syncOfRoot.insert(r, i);
+  if (i >= REGISTRY_ROOT_WINDOW()) {
+    const oldIdx = (i - REGISTRY_ROOT_WINDOW()) as Uint<64>;
+    _syncOfRoot.remove(_rootBySync.lookup(oldIdx));
+    _rootBySync.remove(oldIdx);
+  }
+  _rootSyncCount.increment(1);
 }
 
 // Slice policy: amt is within one base-unit of (amount * bps / 10000). Ported
@@ -708,6 +811,7 @@ constructor(
   _daoRecipient = disclose(daoRecipient);
 
   _lastReissueTime = 0 as Uint<64>;
+  _lastReissueApprovedAt = 0 as Uint<64>;
   _livingDividendAddress = none<ContractAddress>();
 
   // vNext trust anchors. Fix #5: the root mirror starts empty (nothing is
@@ -784,6 +888,13 @@ export pure circuit councilReissueHash(
   ]);
 }
 
+// Ultrareview #2: what the council approves to set the KES redemption rate.
+export pure circuit councilKesRateHash(self: Bytes<32>, rate: Uint<64>, currentTime: Uint<64>): Bytes<32> {
+  return persistentHash<Vector<4, Bytes<32>>>([
+    pad(32, "pp:ebt:v9:kes-rate-council"), self, (rate as Field) as Bytes<32>, (currentTime as Field) as Bytes<32>,
+  ]);
+}
+
 circuit requireCouncil(actionHash: Bytes<32>): [] {
   const h = disclose(actionHash);
   assert(!_consumedCouncilActions.member(h), "Action already executed");
@@ -814,8 +925,23 @@ export circuit execMultisigOp(
     // op 4: escrow-attestor rotation (design §6.4).
     const disclosedAttestor = disclose(newEscrowAttestor);
     assert(disclosedAttestor != _escrowAttestorPubkey, "setEscrowAttestor: no-op rotation");
+    // Review 2026-11-29 (#2): never an older approved rotation after a newer one.
+    assert(disclose(currentTime) > _escrowAttestorSetAt, "COUNCIL_ACTION_OUT_OF_ORDER");
     _escrowAttestorPubkey = disclosedAttestor;
+    _escrowAttestorSetAt = disclose(currentTime);
   }
+}
+
+// Ultrareview #2: the KES paid per EBT on a KES redemption, set by the council
+// (never by the redeemer). Bounded by the CAL-2 band.
+export circuit setKesRedemptionRate(rate: Uint<64>, currentTime: Uint<64>): [] {
+  assert(disclose(blockTimeGte(disclose(currentTime))), "setKesRedemptionRate: timestamp cannot be in the future");
+  const r = disclose(rate);
+  assert(r >= CAL_2_FIAT_FLOOR() && r <= CAL_2_FIAT_CEIL(), "KES_RATE_OUT_OF_BAND");
+  assert(disclose(currentTime) > _kesRateSetAt, "COUNCIL_ACTION_OUT_OF_ORDER");
+  requireCouncil(councilKesRateHash(kernel.self().bytes, r, disclose(currentTime)));
+  _kesRedemptionRate = r;
+  _kesRateSetAt = disclose(currentTime);
 }
 
 // =============================================================================
@@ -879,10 +1005,10 @@ export circuit revokeProducerOwnership(
 // a ledger 9 cross-contract call; nobody chooses the root. The registry's log
 // is append-only, so its count never goes back and the root only changes when
 // the count grows: a registry that regresses or rewrites its root at the same
-// count is refused (belt and braces; the real registry cannot do either). The
-// head for the LANE_MIRROR_STALE window is the latest entry (count - 1), so
-// syncing can make an old lane mirror stale only because the registry really
-// did change. Replaces the owner-signed mirrorActionLogRoot and the
+// count is refused (belt and braces; the real registry cannot do either). The head
+// (count - 1) is kept for getRegistryActionLogHeadSeq (diagnostics, the SD2
+// deploy smoke test); settle's freshness checks do not use it, they read the
+// registry live (settleView). Replaces the owner-signed mirrorActionLogRoot and the
 // proof-gated mirrorActionLogHead.
 export circuit syncRegistryRoot(): [] {
   const a = _registry.actionLogAnchor();
@@ -892,6 +1018,7 @@ export circuit syncRegistryRoot(): [] {
   if (count == _registryActionLogCountMirror && _registryActionLogRootMirror != pad(32, "")) {
     assert(root == _registryActionLogRootMirror, "REGISTRY_ROOT_REGRESSED");
   }
+  if (root != _registryActionLogRootMirror) { recordSyncedRoot(root); }
   _registryActionLogRootMirror = root;
   _registryActionLogCountMirror = count;
   _registryActionLogHeadSeqMirror = count == 0 as Uint<64> ? 0 as Uint<64> : (count - 1) as Uint<64>;
@@ -975,6 +1102,7 @@ export circuit mirrorClassStatutoryTotal(
   const cKey = classKey(scheduleId, classPath);
   advanceMirror(cKey, proof.actionSeq);
   _classSplitMirror.insert(disclose(cKey), disclose(split));
+  _classRateMirror.insert(disclose(cKey), disclose(rateFiatPerKwh));
 }
 
 // =============================================================================
@@ -1051,11 +1179,9 @@ export circuit settle(
   chipSigS:     Bytes<32>,
   hatSig:       JubjubSchnorrSignature,
 
-  // Tariff-path binding (per-coin metadata; I-14-E).
-  scheduleId:      Bytes<32>,
-  classPath:       Bytes<32>,
-  epoch:           Uint<64>,
-  fiatValueAtMint: Uint<64>,
+  // Tariff path (I-14-E): NOT an input (ultrareview #6(a)/#7): the schedule and
+  // class come from the chip's council binding, the epoch from the registry,
+  // fiatValueAtMint from the class's mirrored rate.
 
   // Lane request — the keeper's claimed live statutory lanes (width 4).
   leviedBys:     Vector<4, Bytes<32>>,
@@ -1117,12 +1243,10 @@ export circuit settle(
   assert(!_usedChipNonces.member(nonceKey), "CHIP_NONCE_REPLAYED");
   _usedChipNonces.insert(nonceKey);
 
-  // 4. MIRROR FRESHNESS PRECHECK — head tracker for §3.3.
-  const headSeq = _registryActionLogHeadSeqMirror;
-
-  // 5. SCHEDULE LIVENESS — I-14-B.
-  assert(_scheduleLiveMirror.member(disclose(scheduleId)), "SCHEDULE_NOT_LIVE");
-  assert(_scheduleLiveMirror.lookup(disclose(scheduleId)) == true, "SCHEDULE_NOT_LIVE");
+  // 4/5. TARIFF FROM THE CHIP (ultrareview #6(a)); schedule liveness is read
+  // live from the registry below (step 8b).
+  const scheduleId = chip.scheduleId;
+  const classPath = chip.classPath;
 
   // 6. CLASS STATUTORY TOTAL — mirror lookup for I-14-K.
   const cKey = classKey(scheduleId, classPath);
@@ -1134,9 +1258,11 @@ export circuit settle(
   assert(disclose(ldBps) == classSplit.ldShareBps && disclose(opsBps) == classSplit.opsShareBps
          && disclose(daoBps) == classSplit.daoShareBps, "SPLIT_OFF_CLASS");
 
-  // 7. FIAT SANITY BAND — CAL-2 (scaffold).
-  assert(disclose(fiatValueAtMint) >= CAL_2_FIAT_FLOOR(), "FIAT_VALUE_OUT_OF_BAND");
-  assert(disclose(fiatValueAtMint) <= CAL_2_FIAT_CEIL(), "FIAT_VALUE_OUT_OF_BAND");
+  // 7. RATE (ultrareview #6(a)): the class's mirrored rate; CAL-2 band kept.
+  assert(_classRateMirror.member(disclose(cKey)), "CLASS_NOT_LIVE");
+  const fiatValueAtMint = _classRateMirror.lookup(disclose(cKey));
+  assert(fiatValueAtMint >= CAL_2_FIAT_FLOOR(), "FIAT_VALUE_OUT_OF_BAND");
+  assert(fiatValueAtMint <= CAL_2_FIAT_CEIL(), "FIAT_VALUE_OUT_OF_BAND");
 
   // 8. LANE RESOLUTION (mirror read; per-slot bookkeeping).
   const dLeviedBys = disclose(leviedBys);
@@ -1169,6 +1295,19 @@ export circuit settle(
   const pop2 = m2.record.scheduleId != zid;
   const pop3 = m3.record.scheduleId != zid;
 
+  // 8b. LIVE REGISTRY READ (ultrareview #7/#4/#5): the current epoch, schedule
+  // liveness at it, the schedule's live lane total, and each lane's last change.
+  const view = _registry.settleView(scheduleId, classPath, disclose(key0), disclose(key1), disclose(key2), disclose(key3));
+  const epoch = view.epoch;
+  assert(view.scheduleLive, "SCHEDULE_NOT_LIVE");
+  // Review 2026-11-29 (C): the class mirror is at the class's last retune
+  // (retry-later: re-mirror the retune).
+  assert(_mirrorSeq.lookup(disclose(cKey)) == view.classSeq, "CLASS_MIRROR_STALE");
+  assert(!pop0 || m0.writeActionSeq == view.seq0, "LANE_MIRROR_STALE");
+  assert(!pop1 || m1.writeActionSeq == view.seq1, "LANE_MIRROR_STALE");
+  assert(!pop2 || m2.writeActionSeq == view.seq2, "LANE_MIRROR_STALE");
+  assert(!pop3 || m3.writeActionSeq == view.seq3, "LANE_MIRROR_STALE");
+
   // 9. DEDUP — I-14-J (LANE_DUP_KEY). Two populated slots sharing a laneKey are
   // the same lane enumerated twice.
   assert(!(pop0 && pop1 && disclose(key0) == disclose(key1)), "LANE_DUP_KEY");
@@ -1179,10 +1318,10 @@ export circuit settle(
   assert(!(pop2 && pop3 && disclose(key2) == disclose(key3)), "LANE_DUP_KEY");
 
   // 10. PER-SLOT FRESHNESS + LIVENESS + REMIT GUARD (I-14-D) — populated only.
-  if (pop0) { settleCheckSlot(m0, epoch, headSeq); }
-  if (pop1) { settleCheckSlot(m1, epoch, headSeq); }
-  if (pop2) { settleCheckSlot(m2, epoch, headSeq); }
-  if (pop3) { settleCheckSlot(m3, epoch, headSeq); }
+  if (pop0) { settleCheckSlot(m0, epoch); }
+  if (pop1) { settleCheckSlot(m1, epoch); }
+  if (pop2) { settleCheckSlot(m2, epoch); }
+  if (pop3) { settleCheckSlot(m3, epoch); }
 
   // 11. STATUTORY SUM + OVERFLOW — I-14-K (LANE_SUM_MISMATCH) / I-14-I.
   const s0 = pop0 ? (m0.record.bpsShare as Field) : 0 as Field;
@@ -1208,6 +1347,9 @@ export circuit settle(
     assert(statutorySum >= statTotal32, "SCHEDULE_LANE_OVERFLOW");
   }
   assert(statutorySum == statTotal32, "LANE_SUM_MISMATCH");
+  // Ultrareview #5: the enumerated lanes are ALL the schedule's live lanes (a
+  // lane registered after the class's last retune cannot be left out).
+  assert(statutorySum == view.laneTotalBps, "LANE_TOTAL_MISMATCH");
 
   // 12. WHOLE-CLASS 10000 bps — I-14-C.
   const wholeF = (operatorMarginBps as Field) + (opsBps as Field)
@@ -1257,12 +1399,26 @@ export circuit settle(
       right<ContractAddress, UserAddress>(UserAddress { bytes: disclose(m3.record.remitAddress) }));
   }
 
+  // Ultrareview #8: off-chain-remit lane slices are accrued, not minted.
+  const off0 = pop0 && m0.record.remittanceMode != 1 as Uint<8>;
+  const off1 = pop1 && m1.record.remittanceMode != 1 as Uint<8>;
+  const off2 = pop2 && m2.record.remittanceMode != 1 as Uint<8>;
+  const off3 = pop3 && m3.record.remittanceMode != 1 as Uint<8>;
+  if (off0) { accrueOffchainRemit(key0, dLaneAmts[0]); }
+  if (off1) { accrueOffchainRemit(key1, dLaneAmts[1]); }
+  if (off2) { accrueOffchainRemit(key2, dLaneAmts[2]); }
+  if (off3) { accrueOffchainRemit(key3, dLaneAmts[3]); }
+  const offchainSum = ((off0 ? dLaneAmts[0] : 0 as Uint<128>) + (off1 ? dLaneAmts[1] : 0 as Uint<128>)
+                     + (off2 ? dLaneAmts[2] : 0 as Uint<128>) + (off3 ? dLaneAmts[3] : 0 as Uint<128>)) as Uint<128>;
+
   _pendingOps = disclose((_pendingOps + opsAmt) as Uint<128>);
   _dividendAccrued = disclose((_dividendAccrued + divAmt) as Uint<128>);   // LD v3 budget
   _pendingDao = disclose((_pendingDao + daoAmt) as Uint<128>);
 
   // 16. STATE UPDATES + per-coin tariff-path event (I-14-E).
-  _totalSupply = disclose((_totalSupply + amount) as Uint<128>);
+  // Supply = what is minted now (producer, on-chain lanes) or later (ops, dao,
+  // dividend); off-chain lane slices are excluded (offchainSum <= amount by step 14).
+  _totalSupply = disclose((_totalSupply + (amount - offchainSum) as Uint<128>) as Uint<128>);
   _settledSessions.insert(disclose(sessionID));
   const seq = settlementCount.read();
   const settleEntry = SettleEntry {
@@ -1287,14 +1443,18 @@ export circuit settle(
   emit(Misc { name: pad(32, "pp:ebt:v9:settleChip"), payload: flat as Bytes<256> });
 }
 
+// Ultrareview #8: add an off-chain lane slice to that lane's owed remittance.
+circuit accrueOffchainRemit(key: Bytes<32>, amt: Uint<128>): [] {
+  const k = disclose(key);
+  const prev = _offchainRemitAccrued.member(k) ? _offchainRemitAccrued.lookup(k) : 0 as Uint<128>;
+  _offchainRemitAccrued.insert(k, disclose((prev + amt) as Uint<128>));
+}
+
 // Per-slot settle checks: freshness (§3.3), liveness (four-part parts 2/3),
 // on-chain-remit address guard (I-14-D). Parent-schedule liveness (part 4) is
 // checked once at settle step 5; populated-slot (part 1) is the caller's guard.
-circuit settleCheckSlot(m: MirroredLaneRecord, epoch: Uint<64>, headSeq: Uint<64>): [] {
-  // §3.3 freshness: writeActionSeq + tolerance >= headSeq.
-  assert((disclose(m.writeActionSeq) + CAL_MIRROR_STALE_TOLERANCE()) as Uint<64>
-           >= disclose(headSeq),
-         "LANE_MIRROR_STALE");
+circuit settleCheckSlot(m: MirroredLaneRecord, epoch: Uint<64>): [] {
+  // Freshness: exact, per lane (ultrareview #4), checked in settle step 8b.
   // liveness part 2: not retired at (or before) this epoch.
   assert(m.record.retiredEpoch == 0 as Uint<64>
            || m.record.retiredEpoch > disclose(epoch),
@@ -1373,24 +1533,33 @@ export circuit mintDividend(member: UserAddress, amount: Uint<128>): [] {
 
 export pure circuit councilChipHash(
   self: Bytes<32>, op: Uint<8>, chipPubkey: Bytes<32>, hwId: Bytes<32>, meterKeyHash: Bytes<32>,
-  producerKey: Bytes<32>, producerAddr: UserAddress, currentTime: Uint<64>,
+  producerKey: Bytes<32>, producerAddr: UserAddress, scheduleId: Bytes<32>, classPath: Bytes<32>,
+  currentTime: Uint<64>,
 ): Bytes<32> {
-  return persistentHash<Vector<9, Bytes<32>>>([
+  // Ultrareview #6(a): the council also approves the chip's schedule and class.
+  return persistentHash<Vector<11, Bytes<32>>>([
     pad(32, "pp:ebt:v9:chip-council"), self, (op as Field) as Bytes<32>, chipPubkey, hwId,
-    meterKeyHash, producerKey, producerAddr.bytes, (currentTime as Field) as Bytes<32>,
+    meterKeyHash, producerKey, producerAddr.bytes, scheduleId, classPath, (currentTime as Field) as Bytes<32>,
   ]);
 }
 
 export circuit registerChip(
   chipPubkey: Bytes<32>, hwId: Bytes<32>, meterKeyHash: Bytes<32>, producerKey: Bytes<32>,
-  producerAddr: UserAddress, currentTime: Uint<64>,
+  producerAddr: UserAddress, scheduleId: Bytes<32>, classPath: Bytes<32>, currentTime: Uint<64>,
 ): [] {
   assert(disclose(blockTimeGte(disclose(currentTime))), "registerChip: timestamp cannot be in the future");
   requireCouncil(councilChipHash(kernel.self().bytes, 1 as Uint<8>, disclose(chipPubkey), disclose(hwId),
-    disclose(meterKeyHash), disclose(producerKey), disclose(producerAddr), disclose(currentTime)));
-  _chips.insert(disclose(chipPubkey), ChipRecord {
+    disclose(meterKeyHash), disclose(producerKey), disclose(producerAddr), disclose(scheduleId),
+    disclose(classPath), disclose(currentTime)));
+  // Review 2026-11-29: never an older approved change after a newer one.
+  const k = disclose(chipPubkey);
+  if (_chips.member(k)) {
+    assert(disclose(currentTime) > _chips.lookup(k).setAt, "COUNCIL_ACTION_OUT_OF_ORDER");
+  }
+  _chips.insert(k, ChipRecord {
     hwId: disclose(hwId), meterKeyHash: disclose(meterKeyHash), producerKey: disclose(producerKey),
     producerAddr: disclose(producerAddr).bytes, active: true,
+    scheduleId: disclose(scheduleId), classPath: disclose(classPath), setAt: disclose(currentTime),
   });
 }
 
@@ -1400,10 +1569,12 @@ export circuit revokeChip(chipPubkey: Bytes<32>, currentTime: Uint<64>): [] {
   assert(_chips.member(k), "CHIP_NOT_REGISTERED");
   const z = pad(32, "");
   requireCouncil(councilChipHash(kernel.self().bytes, 2 as Uint<8>, k, z, z, z, UserAddress { bytes: z },
-    disclose(currentTime)));
+    z, z, disclose(currentTime)));
   const r = _chips.lookup(k);
+  assert(disclose(currentTime) > r.setAt, "COUNCIL_ACTION_OUT_OF_ORDER");   // review 2026-11-29
   _chips.insert(k, ChipRecord {
     hwId: r.hwId, meterKeyHash: r.meterKeyHash, producerKey: r.producerKey, producerAddr: r.producerAddr, active: false,
+    scheduleId: r.scheduleId, classPath: r.classPath, setAt: disclose(currentTime),
   });
 }
 
@@ -1428,39 +1599,66 @@ export circuit redeem(
   assert(amount > 0 as Uint<128>, "Must redeem > 0");
   const rk = disclose(redemptionKind);
   assert(rk == REDEMPTION_KES() || rk == REDEMPTION_KWH(), "bad redemption kind");
-  assert(disclose(blockTimeGte(disclose(currentTime))),
-         "timestamp cannot be in the future");
+  requireRecent(currentTime);   // ultrareview #3
 
-  // 2. BALANCE CHECK
+  // 2. TAKE THE TOKENS (ultrareview #1, Garrett 2026-11-29): the transaction
+  // must supply `amount` EBT to this contract, which keeps them locked (no
+  // circuit sends EBT out). Supplying them is the authorization; there is no
+  // redeemer key. (Before: EBT checked its OWN balance and "burned" by sending
+  // to itself, so nobody had to hand over anything.)
   const color = ebtColor();
-  assert(unshieldedBalanceGte(color, disclose(amount)), "INSUFFICIENT_BALANCE");
+  receiveUnshielded(disclose(color), disclose(amount));
 
   // 4. FIAT SANITY BAND — CAL-2 (redemption side).
   assert(disclose(tariffPath.fiatValueAtMint) >= CAL_2_FIAT_FLOOR(), "FIAT_VALUE_OUT_OF_BAND");
   assert(disclose(tariffPath.fiatValueAtMint) <= CAL_2_FIAT_CEIL(), "FIAT_VALUE_OUT_OF_BAND");
 
   // 5. SOLVENCY GUARD — I-14-F (KES only).
+  const rate = rk == REDEMPTION_KES() ? _kesRedemptionRate : 0 as Uint<64>;
   if (rk == REDEMPTION_KES()) {
+    assert(rate > 0 as Uint<64>, "KES_RATE_NOT_SET");
     // Escrow attestor signs escrowMessage(self, trustFloat, outstandingEbt,
     // attestationEpoch) (WI16-C-1c: in-circuit Schnorr).
     const attMsg: Vector<1, Field> = [escrowMessage(kernel.self().bytes, disclose(attestedTrustFloat),
       disclose(attestedOutstandingEbt), disclose(attestationEpoch))];
     assert(jubjubSchnorrVerify<1>(attMsg, disclose(attestationSig), _escrowAttestorPubkey),
            "ESCROW_ATTESTATION_SIG_INVALID");
-    // freshness: attestationEpoch + tolerance >= currentTime.
-    assert((disclose(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE()) as Uint<64>
-             >= disclose(currentTime),
+    // Ultrareview #3: freshness against BLOCK time (not the caller's
+    // currentTime), and redemptions against one attestation accumulate.
+    // Garrett 2026-11-29: never an attestation older than one already used.
+    assert(disclose(attestationEpoch) >= _latestEscrowEpoch, "ESCROW_ATTESTATION_SUPERSEDED");
+    assert(disclose(blockTimeGte(disclose(attestationEpoch))), "ESCROW_ATTESTATION_FUTURE");
+    assert(disclose(blockTimeLt(disclose((attestationEpoch + CAL_ESCROW_STALE_TOLERANCE()) as Uint<64>))),
            "ESCROW_ATTESTATION_STALE");
-    // solvency: attestedTrustFloat >= attestedOutstandingEbt + kesObligation.
-    const kesObligation = ((disclose(amount) as Field)
-                           * (disclose(tariffPath.fiatValueAtMint) as Field)) as Uint<128>;
-    const required = (disclose(attestedOutstandingEbt) + kesObligation) as Uint<128>;
-    assert(disclose(attestedTrustFloat) >= required, "SOLVENCY_GUARD_FAILED");
+    // Review 2026-11-29 (#1, Garrett: option 1): attestedOutstandingEbt is EBT
+    // and the float is KES. The float must cover every outstanding EBT at the
+    // council rate (the coins redeemed here are part of what was outstanding,
+    // so nothing is added on top).
+    const owedKes = ((disclose(attestedOutstandingEbt) as Field) * (rate as Field)) as Uint<128>;
+    assert(disclose(attestedTrustFloat) >= owedKes, "SOLVENCY_GUARD_FAILED");
+    // Ultrareview 2026-12-01 (#4): EBT redeemed since the snapshot in use
+    // never exceeds its attested outstanding. One running total across
+    // epochs. It restarts only when a newer epoch is first used AND that
+    // epoch is at or after _escrowLastRedeemAt + TIME_SKEW(): every
+    // redemption counted so far landed before block time
+    // _escrowLastRedeemAt + TIME_SKEW() (requireRecent), so the snapshot
+    // already excludes it. Otherwise the total carries forward; some
+    // redemptions may then count twice (conservative, never short).
+    const ep = disclose(attestationEpoch);
+    const snapshotIsClean = ep > _latestEscrowEpoch &&
+      ep >= (_escrowLastRedeemAt + TIME_SKEW()) as Uint<64>;
+    const redeemedSoFar = snapshotIsClean ? 0 as Uint<128> : _escrowRedeemedTotal;
+    const redeemedAfter = (redeemedSoFar + disclose(amount)) as Uint<128>;
+    assert(redeemedAfter <= disclose(attestedOutstandingEbt), "ESCROW_OUTSTANDING_EXCEEDED");
+    _escrowRedeemedTotal = redeemedAfter;
+    _latestEscrowEpoch = ep;
+    const stamp = disclose(currentTime);
+    if (stamp > _escrowLastRedeemAt) {
+      _escrowLastRedeemAt = stamp;
+    }
   }
 
-  // 6. BURN
-  sendUnshielded(disclose(color), disclose(amount),
-                 left<ContractAddress, UserAddress>(kernel.self()));
+  // 6. RETIRE: the received tokens stay locked here; out of circulation.
   _totalSupply = disclose((_totalSupply - amount) as Uint<128>);
   _totalRedeemed = disclose((_totalRedeemed + amount) as Uint<128>);
 
@@ -1476,6 +1674,7 @@ export circuit redeem(
     tpClassPath:       dTp.classPath,
     tpEpoch:           dTp.epoch,
     tpFiatValueAtMint: dTp.fiatValueAtMint,
+    kesRate: rate,
   };
   _redemptionLog.insert(_redemptionCount.read() as Uint<64>, disclose(entry));
   _redemptionCount.increment(1);
@@ -1493,18 +1692,26 @@ export circuit manualReissue(
   reasonCode: Uint<8>,
   evidenceHash: Bytes<32>,
   sourceTariffPath: TariffPath,
-  currentTime: Uint<64>,
+  currentTime: Uint<64>,      // the council-approved proposal time (may be hours old)
+  executedAt: Uint<64>,       // ultrareview #3: now (recent; drives the cooldown)
   authoritySig: JubjubSchnorrSignature,
   ownerSig: JubjubSchnorrSignature,
 ): [] {
-  requireOwner(pad(32, "manualReissue"), ownerDigest_manualReissue(producerKey, producerAddr, amount, reasonCode, evidenceHash, sourceTariffPath, currentTime), ownerSig);
+  requireOwner(pad(32, "manualReissue"), ownerDigest_manualReissue(producerKey, producerAddr, amount, reasonCode, evidenceHash, sourceTariffPath, currentTime, executedAt), ownerSig);
   assert(amount > 0 as Uint<128>, "Must reissue > 0");
   assert(amount <= 1000000 as Uint<128>, "Exceeds max reissue per call");
 
   assert(disclose(blockTimeGte(disclose(currentTime))), "timestamp cannot be in the future");
+  // Ultrareview 2026-12-01 (#1): approvals apply in proposal order, as for
+  // every other council action; a superseded approval never runs.
+  assert(disclose(currentTime) > _lastReissueApprovedAt, "COUNCIL_ACTION_OUT_OF_ORDER");
+  requireRecent(executedAt);
+  // Ultrareview #3: cooldown in BLOCK time from the latest real time the last
+  // reissue can have had (_lastReissueTime + TIME_SKEW), so backdating cannot
+  // compress it.
   const cooldown = 3600 as Uint<64>;
-  const earliest = (_lastReissueTime + cooldown) as Uint<64>;
-  assert(currentTime >= earliest, "Reissue cooldown not elapsed");
+  const earliest = (_lastReissueTime + TIME_SKEW() + cooldown) as Uint<64>;
+  assert(blockTimeGte(earliest), "Reissue cooldown not elapsed");
 
   // Meter-authority co-signature over reissueMessage(self, producerKey,
   // producerAddr, amount, seq) (WI16-C-1c). Before WI-16 the co-signed hash
@@ -1532,7 +1739,7 @@ export circuit manualReissue(
     amount: amount,
     reasonCode: reasonCode,
     evidenceHash: evidenceHash,
-    reissuedAt: currentTime,
+    reissuedAt: executedAt,
     tpScheduleId:      dTp.scheduleId,
     tpClassPath:       dTp.classPath,
     tpEpoch:           dTp.epoch,
@@ -1540,5 +1747,6 @@ export circuit manualReissue(
   };
   reissuanceLog.insert(disclose(seq), disclose(entry));
   reissuanceCount.increment(1);
-  _lastReissueTime = disclose(currentTime);
+  _lastReissueTime = disclose(executedAt);
+  _lastReissueApprovedAt = disclose(currentTime);
 }

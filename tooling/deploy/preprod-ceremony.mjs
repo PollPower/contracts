@@ -14,8 +14,12 @@
 // PREPROD_DEPLOY_WALLET_SEED, and is never logged. The wallet's synced state is
 // kept encrypted in PREPROD_DEPLOY_WALLET_STATE_FILE (default: next to the seed
 // file) and every step resumes from it (G3b): one long sync, before the ceremony.
-// Each step deploys + finalizes (authority locked) one contract; the council
-// setup between steps (TR bootstrap, schedule, class) is done with the rings.
+// Each step deploys + finalizes (authority locked) one contract. The setup
+// after the deploys (G16) runs in the order G16_SETUP lists, which the tariff
+// step prints: schedule and lanes registered for the next epoch, the epoch
+// advanced so the lanes are live, and only then each class retuned (retuneClass
+// requires statutoryTotalBps == the live lane total, RETUNE_STATUTORY_MISMATCH).
+// tests/contract/setup-order.test.mjs replays this list on the contracts.
 //
 //   node tooling/deploy/preprod-ceremony.mjs --step council|tariff|ebt|ld \
 //        --inputs preprod-inputs.json --i-have-garretts-go-ahead
@@ -38,6 +42,9 @@ import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { readSeedFile } from '../wallet/wallet-lib.mjs';
 import { defaultStateFile } from '../wallet/wallet-state.mjs';
 import { privateStatePassword } from '../wallet/private-state-password.mjs';
+import { G16_SETUP } from '../devnet/setup-order.mjs';
+
+export { G16_SETUP };
 
 const PASSES = path.join(ROOT, 'docs', 'devnet-passes');
 export const STEPS = ['council', 'tariff', 'ebt', 'ld'];
@@ -231,6 +238,10 @@ async function main() {
       console.log(`${tag} sd2-node: the node rejected the raw call; state unchanged; record ${recFile}`);
     } else {
       console.log(`${tag} ${step} deployed and finalized; record ${recFile}`);
+      if (step === 'tariff') {
+        console.log(`${tag} G16 setup order (after the deploys; a class is retuned only once its lanes are live):`);
+        G16_SETUP.forEach((s, i) => console.log(`${tag}   ${i + 1}. ${s.what} (${s.who})`));
+      }
     }
   } finally {
     await keepState();

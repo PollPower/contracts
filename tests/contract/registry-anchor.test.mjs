@@ -16,6 +16,7 @@ import { newOwnerKey } from './owner-signer.mjs';
 import { newMachineKey } from './machine-signer.mjs';
 import { planSettleArgs } from '../../tooling/settle/settle-plan.mjs';
 import { registerLaneActionHash, findLane } from '../../tooling/tariff/lane.mjs';
+import { le32 } from '../../tooling/bytes.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8', 'fixture-registry-anchor'];
 const skip = need.every(buildExists) ? false : `builds missing: ${need.join(', ')}`;
@@ -25,12 +26,11 @@ const ATTACKER = b32(0xaa);
 const SPLIT_L = { producerShareBps: 5700n, ldShareBps: 1000n, opsShareBps: 2000n, daoShareBps: 500n, operatorMarginBps: 500n, statutoryTotalBps: 300n };
 const laneFor = (w, o = {}) => ({
   scheduleId: w.scheduleId, laneKindByte: 1n, leviedBy: b32(0x71), bpsShare: 300n, remitAddress: b32(0x72),
-  basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 1n, remittanceMode: 1n, ...o,
+  basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 2n, remittanceMode: 1n, ...o,
 });
 const laneArgs = (l) => [l.scheduleId, l.laneKindByte, l.leviedBy, l.bpsShare, l.remitAddress, l.basis,
   l.applicabilityHash, l.statuteRefHash, l.effectiveEpoch, l.remittanceMode];
 
-const le32 = (n) => { const b = new Uint8Array(32); let x = BigInt(n); for (let i = 0; i < 32; i++) { b[i] = Number(x & 0xffn); x >>= 8n; } return b; };
 /** TariffRegistry's lane payload hash (laneActionPayloadHash), for forging entries. */
 const lanePayload = (kind, r) => runtimePersistentHash([
   padTag('pp:tariff:v1:actionPayload'), le32(kind), r.scheduleId, le32(r.laneKindByte), r.leviedBy, le32(r.bpsShare),
@@ -60,7 +60,7 @@ function bundle(w, amount, n) {
 }
 const plan = (w, f, s) => planSettleArgs({
   ebtModule: w.ebtMod, ledger: w.ebt.ledger(), fields: f, chip: s,
-  scheduleId: w.scheduleId, classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: T0,
+  epoch: w.tr.ledger()._currentEpoch, currentTime: T0,
 });
 // Any witness name resolves to a stub: only the circuit list is read.
 const anyWitness = new Proxy({}, { get: () => () => { throw new Error('witness called'); }, has: () => true });
@@ -91,7 +91,7 @@ test('RA-1 (negative, PoC): no key can install a root; a forged lane cannot be m
     const { f, s } = bundle(w, 10_000n, 1);
     const args = plan(w, f, s);
     await w.ebt.call('settle', ...args);
-    assert.fail(`PoC: owner key installed a forged root; settle paid ${args[19][0]} to the attacker lane ${hex(args[17][0]).slice(0, 8)}... (remit ${hex(ATTACKER).slice(0, 8)}...)`);
+    assert.fail(`PoC: owner key installed a forged root; settle paid ${args[15][0]} to the attacker lane ${hex(args[13][0]).slice(0, 8)}... (remit ${hex(ATTACKER).slice(0, 8)}...)`);
   }
   const names = circuits(w.ebtMod);
   for (const gone of ['mirrorActionLogRoot', 'mirrorActionLogHead']) assert.ok(!names.includes(gone), `${gone} must be gone`);
@@ -136,7 +136,7 @@ test('RA-4 (negative): after a sync, a lane or class entry that is not in the re
   await assert.rejects(w.ebt.call('mirrorRegisterLane', { ...forged.entry }, forged.record, realProof), /EVENT_PROOF_INVALID|MIRROR_KIND_MISMATCH/);
   // The real class entry with a different split than the registry recorded.
   const skewed = { ...SPLIT_L, producerShareBps: 6000n, statutoryTotalBps: 0n };
-  await assert.rejects(w.mirrorClass(1, skewed), /EVENT_PROOF_INVALID|MIRROR_STALE_ENTRY/);
+  await assert.rejects(w.mirrorClass(w.classSeq, skewed), /EVENT_PROOF_INVALID|MIRROR_STALE_ENTRY/);
 });
 
 test('RA-5 (negative): a registry whose log goes backwards (or rewrites its root) is refused', { skip }, async () => {
@@ -182,20 +182,25 @@ test('RA-7: a registry change after EBT is deployed (lane, retune): sync, re-mir
   w.syncTree();
   const seq = w.entries.length - 1;
   const rec = findLane(w.tr.ledger(), lane.scheduleId, lane.leviedBy, lane.laneKindByte);
-  // Before the sync: the new entry is not provable, and the statutory share blocks settles.
+  // Before the sync: the new entry is not provable.
   await assert.rejects(w.ebt.call('mirrorRegisterLane', w.entries[seq], rec, w.tree.proof(seq)), /EVENT_PROOF_INVALID/);
   const b1 = bundle(w, 10_000n, 1);
-  assert.throws(() => plan(w, b1.f, b1.s), /LANE_SUM_MISMATCH/);
-  // Anyone syncs; the lane mirrors; the planned settle pays it.
+  // Anyone syncs; the lane mirrors; at epoch 2 it is live, and until the class
+  // is retuned to carry it the plan refuses (live lanes 300 != class 0).
   await w.sync();
   await w.ebt.call('mirrorRegisterLane', w.entries[seq], rec, w.tree.proof(seq));
+  await w.advanceEpoch();   // ultrareview #7: the lane takes effect at epoch 2
+  assert.throws(() => plan(w, b1.f, b1.s), /LANE_SUM_MISMATCH/);
+  w.syncTree();
+  await w.sync();
+  await w.retuneAndMirror(SPLIT_L, T0 + 3600n);   // retune refuses any other statutory total now
   const args = plan(w, b1.f, b1.s);
-  assert.deepEqual(args[19], [300n, 0n, 0n, 0n]);
+  assert.deepEqual(args[15], [300n, 0n, 0n, 0n]);
   await w.ebt.call('settle', ...args);
   // A retune after deploy: Living Dividend 1000 -> 1100, producer 5700 -> 5600.
   const NEW = { ...SPLIT_L, producerShareBps: 5600n, ldShareBps: 1100n };
   const tRetune = T0 + 7200n;
-  await w.retune(NEW, 100n, 2n, tRetune);
+  await w.retune(NEW, 100n, 2n, tRetune);   // second retune of epoch 2 (nonces are per epoch)
   w.syncTree();
   const cseq = w.entries.length - 1;
   await assert.rejects(w.mirrorClass(cseq, NEW, 100n, tRetune), /EVENT_PROOF_INVALID/);
@@ -203,8 +208,8 @@ test('RA-7: a registry change after EBT is deployed (lane, retune): sync, re-mir
   await w.mirrorClass(cseq, NEW, 100n, tRetune);
   const b2 = bundle(w, 10_000n, 2);
   const args2 = plan(w, b2.f, b2.s);
-  assert.equal(args2[22], 1100n, 'Living Dividend bps from the retuned class');
-  assert.equal(args2[26], 1100n, 'dividend slice of 10000');
+  assert.equal(args2[18], 1100n, 'Living Dividend bps from the retuned class');
+  assert.equal(args2[22], 1100n, 'dividend slice of 10000');
   await w.ebt.call('settle', ...args2);
 });
 

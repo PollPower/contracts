@@ -576,7 +576,7 @@ test('T7 property: 1000 random valid retunes, sum-to-10000 always holds', () => 
     // Producer gets bulk; distribute a bit of noise to the other three.
     const dao = randomInt(0, 300);
     const margin = randomInt(0, 300);
-    const stat = randomInt(0, 300);
+    const stat = 0;   // review 2026-11-29: statutory == live lanes (none here)
     const producer = remainder - dao - margin - stat;
     if (producer < 0) { i--; continue; }         // very rare with the ranges above
     const bps = {
@@ -1628,4 +1628,54 @@ test('LANE-R-E: register → retire → register-again on same key succeeds', ()
   const resolved = registry.resolveLane({ scheduleId, leviedBy, laneKindByte });
   assert.equal(resolved.bpsShare, 700);
   assert.equal(resolved.retiredEpoch, 0n);
+});
+
+// -----------------------------------------------------------------------------
+// Ultrareview #9 — registerSchedule refuses an existing scheduleId
+// (scheduleId = H(self, nodeId, effectiveEpoch); a second registration with a
+// new scheduleHash must not overwrite the first record).
+// -----------------------------------------------------------------------------
+test('UR9: registerSchedule on an existing (nodeId, effectiveEpoch) REVERTS SCHEDULE_ALREADY_REGISTERED', () => {
+  const fx = makeFixture();
+  const first = registerFixture({ fixture: fx });
+  const before = fx.registry._registeredSchedules.get(toHex(first.scheduleId));
+  assertReverts(
+    () => registerFixture({ fixture: fx, opts: { scheduleHash: randomBytes(32), refRateFiatPerKwh: 999n } }),
+    'SCHEDULE_ALREADY_REGISTERED',
+  );
+  const after = fx.registry._registeredSchedules.get(toHex(first.scheduleId));
+  assert.deepEqual(after, before);
+});
+
+// -----------------------------------------------------------------------------
+// Ultrareview #4/#5 — per-lane last change and the schedule's lane total
+// (settleView), with one pending effective epoch per schedule.
+// -----------------------------------------------------------------------------
+test('UR45: settleView tracks each lane\'s last change and the live lane total', () => {
+  const fx = makeFixture();
+  const { registry, charterTree } = fx;
+  const { scheduleId } = registerFixture({ fixture: fx });
+  const proof = charterTree.proofsByNodeId.get(toHex(fx.charteredNodes[0]));
+  const reg = (leviedBy, bps, effectiveEpoch, t) => {
+    const remit = randomBytes(32), app = randomBytes(32), stat = randomBytes(32);
+    approve(registry, persistentHash([
+      pad32(DOMAIN.REGISTER_LANE), registry.self, scheduleId,
+      u64ToBytes32(1), leviedBy, u16ToBytes32(bps), remit, u64ToBytes32(0), app, stat,
+      u64ToBytes32(effectiveEpoch), u64ToBytes32(0), registry.currentEpochBytes(), u64ToBytes32(t),
+    ]));
+    registry.registerLane({ scheduleId, laneKindByte: 1, leviedBy, bpsShare: bps, remitAddress: remit, basis: 0,
+      applicabilityHash: app, statuteRefHash: stat, effectiveEpoch, remittanceMode: 0, charterProof: proof, currentTime: t, now: t });
+  };
+  const a = randomBytes(32), b = randomBytes(32);
+  reg(a, 300, registry._currentEpoch + 1n, 1_000_100n);
+  assert.equal(registry.settleView(scheduleId, []).laneTotalBps, 0n, 'pending');
+  assertReverts(() => reg(b, 200, registry._currentEpoch + 2n, 1_000_200n), 'LANE_PENDING_EPOCH_CONFLICT');
+  reg(b, 200, registry._currentEpoch + 1n, 1_000_300n);
+  const seqA = registry._laneLastSeq.get(toHex(persistentHash([pad32(DOMAIN.LANE_KEY ?? 'pp:tariff:v1:laneKey'), scheduleId, a, u64ToBytes32(1)])));
+  assert.ok(seqA !== undefined);
+  // Advance the epoch: both lanes live.
+  const e = registry._currentEpoch;
+  approve(registry, persistentHash([pad32(DOMAIN.ADVANCE_EPOCH), registry.self, u64ToBytes32(e), u64ToBytes32(e + 1n), u64ToBytes32(100n), registry._governanceRoot]));
+  registry.advanceEpoch({ newEpoch: e + 1n, newRefRateFiatPerKwh: 100n, newGovernanceRoot: registry._governanceRoot, currentTime: 1_000_400n, now: 1_000_400n });
+  assert.equal(registry.settleView(scheduleId, []).laneTotalBps, 500n);
 });

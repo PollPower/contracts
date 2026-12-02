@@ -22,6 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, buildDir, deploy, finalizeContract } from './network.mjs';
 import { buildCouncilConstructorArgs } from '../council/council-keys-guard.mjs';
+import { hexToBytes as hex } from '../bytes.mjs';
 
 export const SUITE_BUILDS = ['multisig-v8', 'tariff-registry-v1', 'tariff-registry-v1-ceremony', 'ebt-v8', 'ebt-v8-ceremony', 'living-dividend-v3'];
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -62,7 +63,6 @@ export function manifestDiff(/** @type {any} */ a, /** @type {any} */ b) {
   return out;
 }
 
-const hex = (/** @type {string} */ h) => Uint8Array.from(Buffer.from(h.replace(/^0x/, ''), 'hex'));
 
 /**
  * Each step: `rec` is the run record (addresses + progress; persisted by

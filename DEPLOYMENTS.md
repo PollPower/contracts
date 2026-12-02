@@ -1,12 +1,27 @@
 # Deployment Register
 
-Canonical register of PollPower smart contracts deployed on-chain. **The current contracts are on Midnight Preprod (first section). Every Midnight Preview address below is historical: the Preview reset on 2026-11-07 removed those contracts. No PollPower contracts are deployed on mainnet.**
+Canonical register of PollPower smart contracts deployed on-chain. **The current contracts are on Midnight Preprod (first section, 2026-12-02; the 2026-11-26 Preprod suite below it is superseded). Every Midnight Preview address below is historical: the Preview reset on 2026-11-07 removed those contracts. No PollPower contracts are deployed on mainnet.**
 
 For architectural context on each contract, see the top-level [README.md](./README.md) and the per-contract subdirectory READMEs. For settlement-service wiring that pinned the Preview EBT contract, see [`ebt/settle-flow/ceremony.mjs`](./ebt/settle-flow/ceremony.mjs).
 
 Addresses marked **unverified** cannot be cross-checked against this repo's own records (the deploy manifest lives in a non-public service repo). Everything else is sourced from the repository files cited in the "Source" column.
 
-## Midnight Preprod (WI-16, ledger 9), 2026-11-26
+## Midnight Preprod (WI-16, ledger 9), 2026-12-02 (current)
+
+Replaces the 2026-11-26 suite below after an internal review of EBT v8 and TariffRegistry v1 (the fixes are on `fix/ultrareview-ledger9`; interface changes in [`docs/REDEPLOY-CHECKLIST.md`](./docs/REDEPLOY-CHECKLIST.md)).
+
+| Contract | Address (full) | Explorer | Deployed | Status |
+|---|---|---|---|---|
+| **Multisig v8 (council, secp256k1, 2-of-3)** | `8dd65bbb2c624b95dbce517dcefe5f91028d7e4b9f85835d0a502bd7957d0fbc` | [explorer](https://preprod.midnightexplorer.com/contracts/0x8dd65bbb2c624b95dbce517dcefe5f91028d7e4b9f85835d0a502bd7957d0fbc) | 2026-12-02 | Finalized (8 audited verifier keys, maintenance authority locked) |
+| **TariffRegistry v1** | `fcdf80e793d4cf03b5957536c29d40389bdb4b98d2286e87de4ac871f40be694` | [explorer](https://preprod.midnightexplorer.com/contracts/0xfcdf80e793d4cf03b5957536c29d40389bdb4b98d2286e87de4ac871f40be694) | 2026-12-02 | Finalized (20 keys, locked; includes `settleView`); bound to the council; empty charter until G16 |
+| **EBT v8 (ledger 9)** | `eebfc9dc864989a05d8b8ac06ab9e613e33065e0c76e34a568faf34396b01347` | [explorer](https://preprod.midnightexplorer.com/contracts/0xeebfc9dc864989a05d8b8ac06ab9e613e33065e0c76e34a568faf34396b01347) | 2026-12-02 | Finalized (21 keys, locked); bound to the council and the TariffRegistry; Living Dividend bound by council action, 2026-12-02 |
+| **Living Dividend v3** | `976d566a706d5a1be8b6fdd3b30c3c2ab55a9a7c208aaa496f17415da163639e` | [explorer](https://preprod.midnightexplorer.com/contracts/0x976d566a706d5a1be8b6fdd3b30c3c2ab55a9a7c208aaa496f17415da163639e) | 2026-12-02 | Finalized (10 keys, locked); bound to the EBT and the council; bound in the EBT by council action, 2026-12-02 |
+
+Deployed by the Preprod ceremony (`tooling/deploy/preprod-ceremony.mjs`, branch `fix/ultrareview-ledger9` at `f3e716b`; builds and deploy code matched the fresh devnet pass `docs/devnet-passes/2026-12-01T10-51-34-541Z-pass.json`). Deploy weights measured on the landed transactions (`tooling/deploy/block-weight.mjs`): Council 50.1%, TariffRegistry 50.2%, EBT 43.7%, Living Dividend 47.4% of one block, under the 60% single-transaction ceiling. `checkFinalized` re-run read-only from the indexer after the ceremony: all four pass. **Living Dividend bound by council action, 2026-12-02** (EBT council op 0, approved 2 of 3 by the hardware-ring council, then executed). Verified read-only from the indexer afterwards: EBT `_livingDividendAddress` = the Living Dividend v3 address above; the action is in `_consumedCouncilActions` (runs once); the council records 2 of 3 approvals for it at epoch 0, threshold 2; council slots unchanged; council, EBT and Living Dividend still finalized; EBT supply 0. Not yet live for settlement: the rest of the post-deploy setup (G16) is still to run. Explorer links: `https://preprod.midnightexplorer.com/contracts/0x<address>`.
+
+## Midnight Preprod (WI-16, ledger 9), 2026-11-26 (superseded)
+
+> **Superseded on 2026-12-02** by the suite above, after an internal review. These contracts are still on chain but are no longer used; the addresses and explorer links are kept as history.
 
 | Contract | Address (full) | Explorer | Deployed | Status |
 |---|---|---|---|---|

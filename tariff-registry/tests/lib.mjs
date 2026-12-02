@@ -27,6 +27,7 @@ import { createHash, sign, verify, generateKeyPairSync, randomBytes } from 'node
 
 export const CHARTER_DEPTH = 12;
 export const RETUNE_MIN_INTERVAL_S = 60n;
+export const TIME_SKEW = 3600n;   // ultrareview #3 (tariff-registry-v1 TIME_SKEW())
 // WI-13.1: resolveLanes batch width = the Kenya statutory stack
 // (VAT + REP + EPRA + WARMA = 4). There is NO per-schedule lane cap; this
 // width is a WI-14 settle-circuit capacity constraint, mirrored here so
@@ -491,6 +492,11 @@ export class TariffRegistry {
     this._actionLogZeros = new Map();        // level -> hash
     // WI-13.1: lane records.
     this._registeredLanes = new Map();       // laneKeyHex -> LaneRecord
+    this._laneLastSeq = new Map();           // ultrareview #4: laneKeyHex -> seq of its last change
+    this._laneSetAt = new Map();             // review 2026-11-29: laneKeyHex -> proposal time of its last change
+    this._classLastSeq = new Map();          // review 2026-11-29 (C): splitKeyHex -> seq of its last retune
+    this._nationalContextSetAt = 0n;         // review 2026-11-29: proposal time of the context last applied
+    this._scheduleLaneTotals = new Map();    // ultrareview #5: scheduleIdHex -> { liveBps, pendingBps, pendingEpoch }
     // Event log.
     this._actionLog = new Map();             // seq -> RegistryActionEntry
     this._actionSeq = 0n;
@@ -709,6 +715,8 @@ export class TariffRegistry {
       nodeId,
       effectiveEpochBytes,
     ]);
+    // Ultrareview #9: never overwrite an existing schedule record.
+    if (this._registeredSchedules.has(toHex(scheduleId))) revert('SCHEDULE_ALREADY_REGISTERED');
     const record = {
       scheduleId,
       nodeId,
@@ -804,8 +812,11 @@ export class TariffRegistry {
       u16ToBytes32(newLDFloorBps),
       u16ToBytes32(newOpsFloorBps),
       u16ToBytes32(newSanityBandPct),
+      u64ToBytes32(currentTime),   // review 2026-11-29: the approval binds the proposal time
     ]);
+    if (!(BigInt(currentTime) > this._nationalContextSetAt)) revert('COUNCIL_ACTION_OUT_OF_ORDER');
     this.consumeFederationApproval(actionHash);
+    this._nationalContextSetAt = BigInt(currentTime);
     this._pendingLDFloorBps = Number(newLDFloorBps);
     this._pendingOpsFloorBps = Number(newOpsFloorBps);
     this._pendingSanityBandPct = Number(newSanityBandPct);
@@ -839,7 +850,10 @@ export class TariffRegistry {
     nonceIn, currentTime, now,
   }) {
     this.assertInitialized();
-    if (BigInt(now ?? currentTime) < BigInt(currentTime)) revert('retuneClass: timestamp cannot be in the future');
+    // `now` = block time (default: currentTime). Ultrareview #3: recent, not just not-future.
+    const blockNow = BigInt(now ?? currentTime);
+    if (blockNow < BigInt(currentTime)) revert('retuneClass: timestamp cannot be in the future');
+    if (blockNow >= BigInt(currentTime) + TIME_SKEW) revert('STALE_TIMESTAMP');
     const key = toHex(scheduleId);
     if (!this._registeredSchedules.has(key)) revert('SCHEDULE_NOT_FOUND');
     const rec = this._registeredSchedules.get(key);
@@ -856,8 +870,8 @@ export class TariffRegistry {
     const cdKey = this.retuneCooldownKey(operatorId, scheduleId, classPath);
     if (this._retuneLastTime.has(toHex(cdKey))) {
       const lastT = this._retuneLastTime.get(toHex(cdKey));
-      const earliest = BigInt(lastT) + RETUNE_MIN_INTERVAL_S;
-      asUintChecked(BigInt(currentTime) - earliest, 64, 'RETUNE_COOLDOWN_NOT_ELAPSED');
+      // Ultrareview #3 (burst-tolerant): stamps >= previous + interval (and recent).
+      if (BigInt(currentTime) < BigInt(lastT) + RETUNE_MIN_INTERVAL_S) revert('RETUNE_COOLDOWN');
     }
 
     // Operator signature (new field order includes rate). WI-13.2 design
@@ -882,6 +896,8 @@ export class TariffRegistry {
     asUintChecked(BigInt(newSplitBps.opsShareBps) - BigInt(this._OPS_FLOOR_BPS), 16, 'RETUNE_OPS_FLOOR_VIOLATION');
     // I-C sum-to-10000 exact.
     if (sumSplit(newSplitBps) !== 10000n) revert('RETUNE_SUM_NOT_10000');
+    // Review 2026-11-29: statutory share == the schedule's live lanes.
+    if (BigInt(newSplitBps.statutoryTotalBps) !== this.foldedLaneTotals(scheduleId).liveBps) revert('RETUNE_STATUTORY_MISMATCH');
 
     // T3.5 sanity band: newRate must be within ±SANITY_BAND_PCT of
     // rec.refRateFiatPerKwh. bandDelta = ref * (SANITY_BAND_PCT * 100) / 10000
@@ -905,6 +921,7 @@ export class TariffRegistry {
     });
     this._retuneNonces.set(toHex(nonceKey), BigInt(nonceIn));
     this._retuneLastTime.set(toHex(cdKey), BigInt(currentTime));
+    this._classLastSeq.set(toHex(splitKey), this._actionSeq);   // review 2026-11-29 (C)
     // WI-13.2: canonical payload (distinct from the authorization hash).
     const payloadHash = retuneActionPayloadHash(
       scheduleId, classPath, newSplitBps, BigInt(newRateFiatPerKwh), BigInt(currentTime));
@@ -1011,6 +1028,8 @@ export class TariffRegistry {
       const existing = this._registeredLanes.get(toHex(lKey));
       if (existing.retiredEpoch === 0n) revert('LANE_ALREADY_REGISTERED');
     }
+    // Review 2026-11-29: a lane's changes run in proposal-time order.
+    if (this._laneSetAt.has(toHex(lKey)) && !(BigInt(currentTime) > this._laneSetAt.get(toHex(lKey)))) revert('COUNCIL_ACTION_OUT_OF_ORDER');
 
     // (g) Insert the LaneRecord.
     const record = {
@@ -1027,7 +1046,16 @@ export class TariffRegistry {
       remittanceMode: Number(remittanceMode),
       registeredAt: BigInt(currentTime),
     };
+    // Ultrareview #4/#5: last change + schedule lane total (one pending epoch at a
+    // time). Checked before any write: this model has no transaction rollback.
+    const tot = this.foldedLaneTotals(scheduleId);
+    if (tot.pendingBps !== 0n && tot.pendingEpoch !== BigInt(effectiveEpoch)) revert('LANE_PENDING_EPOCH_CONFLICT');
     this._registeredLanes.set(toHex(lKey), record);
+    this._laneLastSeq.set(toHex(lKey), this._actionSeq);
+    this._laneSetAt.set(toHex(lKey), BigInt(currentTime));
+    this._scheduleLaneTotals.set(toHex(scheduleId), {
+      liveBps: tot.liveBps, pendingBps: tot.pendingBps + BigInt(bpsShare), pendingEpoch: BigInt(effectiveEpoch),
+    });
 
     // (h) Emit action kind 1 = LANE_REGISTERED.
     const payloadHash = laneActionPayloadHash(1, record);
@@ -1047,6 +1075,8 @@ export class TariffRegistry {
 
     // (b) I-13.1-F: must be active.
     if (rec.retiredEpoch !== 0n) revert('LANE_ALREADY_RETIRED');
+    // Review 2026-11-29: a lane's changes run in proposal-time order.
+    if (this._laneSetAt.has(key) && !(BigInt(currentTime) > this._laneSetAt.get(key))) revert('COUNCIL_ACTION_OUT_OF_ORDER');
 
     // (c) Prepare hash inputs.
     const kindBytes         = u64ToBytes32(BigInt(laneKindByte));
@@ -1069,12 +1099,36 @@ export class TariffRegistry {
     // (e) Mark retired.
     rec.retiredEpoch = this._currentEpoch;
     this._registeredLanes.set(key, rec);
+    this._laneSetAt.set(key, BigInt(currentTime));
+    // Ultrareview #4/#5.
+    this._laneLastSeq.set(key, this._actionSeq);
+    const tot = this.foldedLaneTotals(scheduleId);
+    const bps = BigInt(rec.bpsShare);
+    if (BigInt(rec.effectiveEpoch) <= this._currentEpoch) tot.liveBps -= bps; else tot.pendingBps -= bps;
+    this._scheduleLaneTotals.set(toHex(scheduleId), tot);
 
     // (f) Emit action kind 7 = LANE_RETIRED.
     const schedRec = this._registeredSchedules.get(toHex(scheduleId));
     const payloadHash = laneActionPayloadHash(7, rec);
     this.emitAction(7, scheduleId, schedRec.nodeId, actionHash, payloadHash, currentTime);
     return { actionHash, payloadHash };
+  }
+
+  // -------------------------- ultrareview #6(a)/#7/#4/#5 settleView ----------
+  foldedLaneTotals(scheduleId) {
+    const t = { ...(this._scheduleLaneTotals.get(toHex(scheduleId)) ?? { liveBps: 0n, pendingBps: 0n, pendingEpoch: 0n }) };
+    if (t.pendingBps !== 0n && t.pendingEpoch <= this._currentEpoch) return { liveBps: t.liveBps + t.pendingBps, pendingBps: 0n, pendingEpoch: 0n };
+    return t;
+  }
+  settleView(scheduleId, keys, classPath = null) {
+    const e = this._currentEpoch;
+    const rec = this._registeredSchedules.get(toHex(scheduleId));
+    const scheduleLive = !!rec && BigInt(rec.effectiveEpoch) <= e && (BigInt(rec.retiredEpoch) === 0n || BigInt(rec.retiredEpoch) > e);
+    return {
+      epoch: e, scheduleLive, laneTotalBps: this.foldedLaneTotals(scheduleId).liveBps,
+      seqs: keys.map((k) => this._laneLastSeq.get(toHex(k)) ?? 0n),
+      classSeq: classPath ? (this._classLastSeq.get(toHex(this.classSplitKey(scheduleId, classPath))) ?? 0n) : 0n,
+    };
   }
 
   // -------------------------- WI-13.1 resolveLane ------------------------------

@@ -15,11 +15,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import * as RT from '@midnight-ntwrk/compact-runtime';
+import { le32 } from '../bytes.mjs';
 
 const SALT = 16, IV = 16, TAG = 16, ITERS = 200_000;
 const MSG_TYPE = new RT.CompactTypeVector(1, RT.CompactTypeField);
 const aesKey = (pass, salt) => crypto.pbkdf2Sync(pass, salt, ITERS, 32, 'sha256');
-const le32 = (x) => Buffer.from(RT.convertBigintToBytes(32, x, 'owner-key'));
 const fromLe = (b) => { let x = 0n; for (let i = b.length - 1; i >= 0; i--) x = (x << 8n) | BigInt(b[i]); return x; };
 
 export function assertPrivateMode(mode, file) {
@@ -95,6 +95,16 @@ export function signOwnerAction({ mod, keyFile, passphrase, circuit, args, ebtAd
   const tag = new Uint8Array(32);
   tag.set(Buffer.from(circuit, 'utf8'));
   const msg = mod.pureCircuits.ownerActionMessage(ebtAddressBytes, tag, digestFn(...args), BigInt(nonce));
+  return RT.jubjubSchnorrSign(MSG_TYPE, [msg], loadSecret(keyFile, passphrase, { checkMode }));
+}
+
+/**
+ * Signs one Field (a contract's signerMessage / hatMessage etc.) with a Jubjub
+ * key file in this format (validator, operator, meter authority). The secret
+ * never leaves this function.
+ */
+export function signFieldWithKeyFile({ keyFile, passphrase, msg, checkMode }) {
+  if (!passphrase) throw new Error(`a passphrase is required for ${keyFile}`);
   return RT.jubjubSchnorrSign(MSG_TYPE, [msg], loadSecret(keyFile, passphrase, { checkMode }));
 }
 

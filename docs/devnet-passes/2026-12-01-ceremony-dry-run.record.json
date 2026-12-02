@@ -1,0 +1,26 @@
+{
+  "devnetPass": "2026-12-01T10-51-34-541Z-pass.json",
+  "council": "9d305f8c241b83c8105ef7cdbaba75a0cf058f8c190d1994bc4832c3fc2252d0",
+  "councilFinal": true,
+  "tr": "6e0022801e87593d7fb8130893bbdceb4e4f97af21d543a3896066f85089af56",
+  "trFinal": true,
+  "ebt": "c42848343b48b1809b26be113bf0d7e52110945db6fcdf921c65bd517268f036",
+  "ebtFinal": true,
+  "sd2Ebt": "c974c8e2680800aea9bd130069b5c8ca906a340ce1d03bd02d4fec36fb9e51e6",
+  "sd2Node": {
+    "contract": "c974c8e2680800aea9bd130069b5c8ca906a340ce1d03bd02d4fec36fb9e51e6",
+    "circuit": "getRegistryActionLogHeadSeq",
+    "opsBefore": 7,
+    "control": {
+      "accepted": true
+    },
+    "accepted": false,
+    "nodeRejected": true,
+    "error": "submitTx rejected the transaction (circuit 'getRegistryActionLogHeadSeq'). The provider's own failure is on `cause`, with its message redacted of anything that could carry transaction or witness material; read the provider's own logs for the unredacted detail. | ProviderFailedError | (FiberFailure) ",
+    "stateUnchanged": true,
+    "ok": true,
+    "abandoned": true
+  },
+  "ld": "d1c8f36a383c6da911107d3a2927ce6d91e0a669c88b80d242803bba634dd94e",
+  "ldFinal": true
+}

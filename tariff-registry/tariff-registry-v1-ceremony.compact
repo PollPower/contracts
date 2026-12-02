@@ -190,6 +190,26 @@ struct ScheduleRecord {
 // non-invertible). `payloadHash` is a NEW, DISTINCT canonical commitment over
 // the mirror-relevant event body (§SCOPE B) — the two are never conflated.
 // Fix #5 (registry-root anchor): what EBT reads through `actionLogAnchor`.
+// Ultrareview #6(a)/#7/#4/#5 (Garrett 2026-11-29): what EBT settle reads from
+// the registry, live, in one cross-contract call (settleView).
+struct SettleView {
+  epoch:        Uint<64>,    // the registry's current epoch (#7)
+  scheduleLive: Boolean,     // registered, effective at epoch, not retired at epoch
+  laneTotalBps: Uint<32>,    // the schedule's lanes live at epoch, summed (#5)
+  seq0: Uint<64>, seq1: Uint<64>, seq2: Uint<64>, seq3: Uint<64>,   // each lane's last change (#4)
+  classSeq: Uint<64>,   // the class's last retune (review 2026-11-29, C)
+}
+
+// Per-schedule lane total. Lanes always take effect in a future epoch, so the
+// total keeps the live sum plus ONE pending slot (bps of the lanes taking
+// effect at pendingEpoch); a second, different pending epoch is refused until
+// the first one is live.
+struct LaneTotals {
+  liveBps:      Uint<32>,
+  pendingBps:   Uint<32>,
+  pendingEpoch: Uint<64>,
+}
+
 struct ActionLogAnchor {
   root:  Bytes<32>,   // registryActionLogRoot
   count: Uint<64>,    // entries appended (_actionSeq); the latest is count - 1
@@ -245,6 +265,8 @@ export ledger _bootstrapComplete: Boolean;
 export sealed ledger _council: Council;
 // WI16-C-1c: schedule validator key (rotated by the council via setValidator).
 export ledger _validatorPk: JubjubPoint;
+// Review 2026-11-29 (#3): council proposal time of the rotation last applied.
+export ledger _validatorSetAt: Uint<64>;
 
 // Calibration constants — Garrett's 2026-07-14 written call
 // (CALIBRATION-DECISIONS-RESOLVED-2026-07-14.md). Not `sealed` because
@@ -261,6 +283,8 @@ export ledger _pendingLDFloorBps:    Uint<16>;
 export ledger _pendingOpsFloorBps:   Uint<16>;
 export ledger _pendingSanityBandPct: Uint<16>;
 export ledger _hasPendingContext:    Boolean;
+// Review 2026-11-29 (#3): council proposal time of the context last applied.
+export ledger _nationalContextSetAt: Uint<64>;
 
 // Monotone epoch. Advances by EXACTLY 1 per advanceEpoch (F-7).
 export ledger _currentEpoch: Counter;
@@ -285,6 +309,15 @@ export ledger _classEntries: Map<Bytes<32>, ClassEntry>;
 // Keeper-observable via _actionLog kind ∈ {1 LANE_REGISTERED, 7 LANE_RETIRED}.
 // WI-14's settle circuit calls resolveLanes to route statutory shares in-circuit.
 export ledger _registeredLanes: Map<Bytes<32>, LaneRecord>;
+// Ultrareview #4: laneKey -> action seq of the lane's last change (register / retire).
+export ledger _laneLastSeq: Map<Bytes<32>, Uint<64>>;
+// Ultrareview #5: scheduleId -> its lane total (see LaneTotals).
+export ledger _scheduleLaneTotals: Map<Bytes<32>, LaneTotals>;
+// Review 2026-11-29 (#3): laneKey -> council proposal time of the lane's last
+// register / retire; an older approved change is refused.
+export ledger _laneSetAt: Map<Bytes<32>, Uint<64>>;
+// Review 2026-11-29 (C): classSplitKey -> action seq of the class's last retune.
+export ledger _classLastSeq: Map<Bytes<32>, Uint<64>>;
 
 // R-B: per-(operator, schedule, epoch) nonce.
 export ledger _retuneNonces: Map<Bytes<32>, Uint<64>>;
@@ -857,6 +890,8 @@ export circuit registerSchedule(
     disclose(nodeId),
     effectiveEpochBytes,
   ]);
+  // Ultrareview #9: a scheduleId is registered once (see tariff-registry-v1).
+  assert(!_registeredSchedules.member(disclose(scheduleId)), "SCHEDULE_ALREADY_REGISTERED");
 
   const record = ScheduleRecord {
     scheduleId:      disclose(scheduleId),
@@ -1070,6 +1105,12 @@ export circuit registerLane(
     );
   }
 
+  // (f') Review 2026-11-29 (#3): never an older approved change after a newer one.
+  if (_laneSetAt.member(dKey)) {
+    assert(disclose(currentTime) > _laneSetAt.lookup(dKey), "COUNCIL_ACTION_OUT_OF_ORDER");
+  }
+  _laneSetAt.insert(dKey, disclose(currentTime));
+
   // (g) Insert the LaneRecord (retiredEpoch = 0 = live).
   const record = LaneRecord {
     scheduleId:        dSchedId,
@@ -1086,6 +1127,18 @@ export circuit registerLane(
     registeredAt:      disclose(currentTime),
   };
   _registeredLanes.insert(dKey, disclose(record));
+
+  // (g') Ultrareview #4/#5: the lane's last change, and the schedule's lane
+  // total (pending until effectiveEpoch; one pending epoch at a time).
+  _laneLastSeq.insert(dKey, _actionSeq.read() as Uint<64>);
+  const tot = foldedLaneTotals(dSchedId);
+  assert(tot.pendingBps == 0 as Uint<32> || tot.pendingEpoch == disclose(effectiveEpoch),
+         "LANE_PENDING_EPOCH_CONFLICT");
+  _scheduleLaneTotals.insert(dSchedId, LaneTotals {
+    liveBps: tot.liveBps,
+    pendingBps: (tot.pendingBps + (disclose(bpsShare) as Uint<32>)) as Uint<32>,
+    pendingEpoch: disclose(effectiveEpoch),
+  });
 
   // (h) Emit action kind 1 = LANE_REGISTERED.
   // WI-13.2: canonical payload over all 12 LaneRecord fields just inserted.
@@ -1239,6 +1292,47 @@ export circuit isScheduleActive(scheduleId: Bytes<32>): Boolean { return false; 
 // callee may not call witnesses). Refused until the sharded bootstrap has
 // committed the empty-tree root, so EBT never anchors to a half-built tree.
 // In the ceremony set: EBT's staged deploy syncs before its mirrors run.
+// Ultrareview #5: the schedule's lane total with any pending part whose epoch
+// has come folded into the live part.
+circuit foldedLaneTotals(scheduleId: Bytes<32>): LaneTotals {
+  const sid = disclose(scheduleId);
+  const t = _scheduleLaneTotals.member(sid)
+    ? _scheduleLaneTotals.lookup(sid)
+    : LaneTotals { liveBps: 0 as Uint<32>, pendingBps: 0 as Uint<32>, pendingEpoch: 0 as Uint<64> };
+  return t.pendingBps != 0 as Uint<32> && t.pendingEpoch <= _currentEpoch.read()
+    ? LaneTotals { liveBps: (t.liveBps + t.pendingBps) as Uint<32>, pendingBps: 0 as Uint<32>, pendingEpoch: 0 as Uint<64> }
+    : t;
+}
+
+circuit laneLastSeqOf(k: Bytes<32>): Uint<64> {
+  const d = disclose(k);
+  return _laneLastSeq.member(d) ? _laneLastSeq.lookup(d) : 0 as Uint<64>;
+}
+
+circuit classLastSeqOf(k: Bytes<32>): Uint<64> {
+  const d = disclose(k);
+  return _classLastSeq.member(d) ? _classLastSeq.lookup(d) : 0 as Uint<64>;
+}
+
+// Ultrareview #6(a)/#7/#4/#5: everything EBT settle needs from the registry, in
+// one witness-free call. k0..k3 are EBT's laneKeys for its four lane slots
+// (same derivation as laneKey here; unused slots return 0).
+export circuit settleView(scheduleId: Bytes<32>, classPath: Bytes<32>,
+                           k0: Bytes<32>, k1: Bytes<32>, k2: Bytes<32>, k3: Bytes<32>): SettleView {
+  const e = _currentEpoch.read() as Uint<64>;
+  const sid = disclose(scheduleId);
+  const live = _registeredSchedules.member(sid)
+    ? (_registeredSchedules.lookup(sid).effectiveEpoch <= e
+       && (_registeredSchedules.lookup(sid).retiredEpoch == 0 as Uint<64>
+           || _registeredSchedules.lookup(sid).retiredEpoch > e))
+    : false;
+  return SettleView {
+    epoch: e, scheduleLive: live, laneTotalBps: foldedLaneTotals(sid).liveBps,
+    seq0: laneLastSeqOf(k0), seq1: laneLastSeqOf(k1), seq2: laneLastSeqOf(k2), seq3: laneLastSeqOf(k3),
+    classSeq: classLastSeqOf(classSplitKey(scheduleId, classPath)),
+  };
+}
+
 export circuit actionLogAnchor(): ActionLogAnchor {
   assert(_bootstrapComplete, "ACTION_LOG_NOT_BOOTSTRAPPED");
   return ActionLogAnchor { root: registryActionLogRoot, count: _actionSeq.read() };

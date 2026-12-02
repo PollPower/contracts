@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { buildExists } from '../parity/harness.mjs';
 import { settleWorld, CLASS, T0, SPLIT } from './settle-world.mjs';
 import { signSettle, chipHwId, sessionFrom16 } from './hat-signer.mjs';
+import { signMessage } from './machine-signer.mjs';
 import { planSettleArgs, slicesFor, liveLanes, classKeyOf, syncCheckAndPlan } from '../../tooling/settle/settle-plan.mjs';
 
 const need = ['ebt-v8', 'tariff-registry-v1', 'multisig-v8'];
@@ -31,7 +32,7 @@ test('SP-1: planned args settle on the real EBT; slices sum exactly to the amoun
     const before = w.ebt.ledger()._totalSupply;
     const args = planSettleArgs({
       ebtModule: w.ebtMod, ledger: w.ebt.ledger(), fields: f, chip: s,
-      scheduleId: w.scheduleId, classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: T0,
+      epoch: w.tr.ledger()._currentEpoch, currentTime: T0,
     });
     await w.ebt.call('settle', ...args);
     assert.equal(w.ebt.ledger()._totalSupply - before, amount, `amount ${amount}`);
@@ -46,7 +47,9 @@ test('SP-2: the class split is read from the mirror; a retuned class is followed
 });
 
 test('SP-3 (negative): a class that is not mirrored is refused before submit', { skip }, async () => {
-  const w = await settleWorld();
+  // Ultrareview #6(a): the class is the chip's binding, so bind it to one EBT never mirrored.
+  const w = await settleWorld({ registerChip: false });
+  await w.registerChip(w.keys.chip, { classPath: b32(0xc9) });
   const { f, s } = bundle(w, 100n, 9);
   assert.throws(() => planSettleArgs({
     ebtModule: w.ebtMod, ledger: w.ebt.ledger(), fields: f, chip: s,
@@ -95,14 +98,14 @@ test('SP-5 (negative): registry ahead of EBT\'s synced root -> refused until syn
   const { f, s } = bundle(w, 10_000n, 9);
   const p = () => planSettleArgs({
     ebtModule: w.ebtMod, ledger: w.ebt.ledger(), registryLedger: w.tr.ledger(), fields: f, chip: s,
-    scheduleId: w.scheduleId, classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: T0,
+    epoch: w.tr.ledger()._currentEpoch, currentTime: T0,
   });
   assert.throws(p, /REGISTRY_AHEAD_OF_MIRROR/);
   await w.sync();
   assert.throws(p, /CLASS_MIRROR_BEHIND/, 'synced but not re-mirrored');
   await w.mirrorClass(w.entries.length - 1, NEW, 100n, t);
   const args = p();
-  assert.equal(args[22], 1100n, 'Living Dividend bps from the retuned class');
+  assert.equal(args[18], 1100n, 'Living Dividend bps from the retuned class');
   await w.ebt.call('settle', ...args);
 });
 
@@ -111,7 +114,7 @@ test('SP-6 (negative): a lane registered and synced but not mirrored -> LANE_MIR
   const { charterProof } = await import('./settle-world.mjs');
   const w = await settleWorld();
   const lane = { scheduleId: w.scheduleId, laneKindByte: 1n, leviedBy: b32(0x71), bpsShare: 300n, remitAddress: b32(0x72),
-    basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 1n, remittanceMode: 1n };
+    basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 2n, remittanceMode: 1n };
   await w.approve(registerLaneActionHash(w.tr.addressBytes, lane, w.tr.ledger()._currentEpoch, T0));
   await w.tr.call('registerLane', lane.scheduleId, lane.laneKindByte, lane.leviedBy, lane.bpsShare, lane.remitAddress, lane.basis,
     lane.applicabilityHash, lane.statuteRefHash, lane.effectiveEpoch, lane.remittanceMode, charterProof, T0);
@@ -119,7 +122,7 @@ test('SP-6 (negative): a lane registered and synced but not mirrored -> LANE_MIR
   const { f, s } = bundle(w, 10_000n, 10);
   assert.throws(() => planSettleArgs({
     ebtModule: w.ebtMod, ledger: w.ebt.ledger(), registryLedger: w.tr.ledger(), fields: f, chip: s,
-    scheduleId: w.scheduleId, classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: T0,
+    epoch: w.tr.ledger()._currentEpoch, currentTime: T0,
   }), /LANE_MIRROR_BEHIND/);
 });
 
@@ -131,7 +134,7 @@ const gate = (w, f, s, sync) => {
   const run = () => syncCheckAndPlan({
     readEbt: async () => w.ebt.ledger(), readRegistry: async () => w.tr.ledger(),
     sync: async () => { calls.sync++; await sync(); }, log: { log() {} },
-    plan: { ebtModule: w.ebtMod, fields: f, chip: s, scheduleId: w.scheduleId, classPath: CLASS, epoch: 1n, fiatValueAtMint: 2n, currentTime: T0 },
+    plan: { ebtModule: w.ebtMod, fields: f, chip: s, epoch: w.tr.ledger()._currentEpoch, currentTime: T0 },
   });
   return { run, calls };
 };
@@ -159,7 +162,7 @@ test('SP-8 (negative): a retune -> the gate syncs, then refuses CLASS_MIRROR_BEH
   await w.mirrorClass(w.entries.length - 1, NEW, 100n, t);
   const args = await g.run();
   assert.equal(g.calls.sync, 1, 'no second sync once in step');
-  assert.equal(args[22], 1100n);
+  assert.equal(args[18], 1100n);
   await w.ebt.call('settle', ...args);
 });
 
@@ -168,7 +171,7 @@ test('SP-9 (negative): a new lane -> the gate syncs, then refuses LANE_MIRROR_BE
   const { charterProof } = await import('./settle-world.mjs');
   const w = await settleWorld();
   const lane = { scheduleId: w.scheduleId, laneKindByte: 1n, leviedBy: b32(0x71), bpsShare: 300n, remitAddress: b32(0x72),
-    basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 1n, remittanceMode: 1n };
+    basis: 0n, applicabilityHash: b32(0x73), statuteRefHash: b32(0x74), effectiveEpoch: 2n, remittanceMode: 1n };
   await w.approve(registerLaneActionHash(w.tr.addressBytes, lane, w.tr.ledger()._currentEpoch, T0));
   await w.tr.call('registerLane', lane.scheduleId, lane.laneKindByte, lane.leviedBy, lane.bpsShare, lane.remitAddress, lane.basis,
     lane.applicabilityHash, lane.statuteRefHash, lane.effectiveEpoch, lane.remittanceMode, charterProof, T0);
@@ -193,13 +196,36 @@ test('SP-11 (negative): the chain adapter refuses to open without the registry (
   await assert.rejects(createEbtSettleChain(/** @type {any} */ ({ providers: {}, ebtBuildDir: 'x', ebtAddress: 'ab', registryAddress: 'cd' })), /REGISTRY_GATE_REQUIRED/);
 });
 
-test('SP-12: a registry entry that changes nothing EBT mirrors (same-split retune) -> the gate syncs, re-checks and settles (the devnet pass flow)', { skip }, async () => {
+// Review 2026-11-29 (C): a retune of the chip's own class, even to the same
+// split, must now be re-mirrored (CLASS_MIRROR_STALE). A retune of ANOTHER
+// class is a registry entry that changes nothing this settle reads.
+async function retuneOtherClass(w, nonce, t) {
+  const P = w.trMod.pureCircuits;
+  const other = b32(0xc2);
+  w.tr.setTime(t);
+  const auth = P.retuneAuthHash(w.tr.addressBytes, w.scheduleId, other, SPLIT, 100n, w.tr.ledger()._currentEpoch, nonce, t);
+  await w.tr.call('retuneClass', w.scheduleId, other, SPLIT, 100n, w.operator.pk, signMessage(P.signerMessage(auth), w.operator.sk), nonce, t,
+    { quotient: 20n, remainder: 0n }, { quotient: 20n, remainder: 0n });
+}
+
+test('SP-12: a registry entry that changes nothing this settle reads (another class\'s retune) -> the gate syncs, re-checks and settles (the devnet pass flow)', { skip }, async () => {
   const w = await settleWorld();
-  await w.retune(SPLIT, 100n, 2n, T0 + 7200n);
+  await retuneOtherClass(w, 2n, T0 + 7200n);
   const { f, s } = bundle(w, 10_000n, 15);
   const g = gate(w, f, s, () => w.sync());
   const args = await g.run();
   assert.equal(g.calls.sync, 1);
   assert.equal(w.ebt.ledger()._registryActionLogCountMirror, w.tr.ledger()._actionSeq);
   await w.ebt.call('settle', ...args);
+});
+
+test('SP-12b (negative): a same-split retune of the chip\'s class is refused until re-mirrored (CLASS_MIRROR_STALE)', { skip }, async () => {
+  const w = await settleWorld();
+  await w.retune(SPLIT, 100n, 2n, T0 + 7200n);
+  const { f, s } = bundle(w, 10_000n, 16);
+  const g = gate(w, f, s, () => w.sync());
+  await assert.rejects(g.run(), /CLASS_MIRROR_STALE/);
+  w.syncTree();
+  await w.mirrorClass(w.entries.length - 1, SPLIT, 100n, T0 + 7200n);
+  await w.ebt.call('settle', ...(await g.run()));
 });

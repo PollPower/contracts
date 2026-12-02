@@ -98,10 +98,14 @@ function assertSliceOnPolicy(amt, amount, bps) {
 }
 
 // verifyEventProof (VNEXT-DESIGN §7.1). Mirror of the .compact circuit.
-function verifyEventProof(entry, proof, rootMirror) {
+// Ultrareview #10: accepted against any root in the recent-sync window
+// (ebt-v8 REGISTRY_ROOT_WINDOW); `recentRoots` is a Set of hex roots.
+export const REGISTRY_ROOT_WINDOW = 64;   // Garrett 2026-11-29
+export const TIME_SKEW = 3600n;   // ultrareview #3 (ebt-v8 TIME_SKEW())
+function verifyEventProof(entry, proof, recentRoots) {
   if (!bufEq(entry.payloadHash, proof.payloadHash)) revert('EVENT_PROOF_INVALID');
   const recon = reconstructActionLogRoot(proof.payloadHash, proof.siblings, proof.pathBits);
-  if (!bufEq(recon, rootMirror)) revert('EVENT_PROOF_INVALID');
+  if (!recentRoots.has(toHex(recon))) revert('EVENT_PROOF_INVALID');
 }
 
 function deepCopyLane(r) {
@@ -161,8 +165,14 @@ export class EBT {
     this.reissuanceCount = 0n;
     this.reissuanceLog = new Map();
     this._lastReissueTime = 0n;
+    this._lastReissueApprovedAt = 0n;                 // ultrareview 2026-12-01 (#1): proposal time of the last reissue
     this._redemptionCount = 0n;
     this._redemptionLog = new Map();
+    this._escrowRedeemedTotal = 0n;                   // ultrareview 2026-12-01 (#4): EBT redeemed for KES since a clean snapshot
+    this._escrowLastRedeemAt = 0n;                    // latest KES redemption stamp (max)
+    this._escrowAttestorSetAt = 0n;                   // review 2026-11-29: proposal time of the last rotation
+    this._latestEscrowEpoch = 0n;                     // newest attestationEpoch accepted
+    this._kesRedemptionRate = 0n;                     // ultrareview #2: council-set KES per EBT
 
     this._pendingOps = 0n;
     this._pendingDiv = 0n;
@@ -176,14 +186,18 @@ export class EBT {
     // Registry-mirror maps.
     this._registeredLanesMirror = new Map();        // keyHex -> {record, writeActionSeq}
     this._classStatutoryTotalBpsMirror = new Map(); // keyHex -> number
+    this._classRateMirror = new Map();              // ultrareview #6(a): keyHex -> rateFiatPerKwh
+    this._classMirrorSeq = new Map();               // review 2026-11-29 (C): keyHex -> retune seq mirrored
     this._scheduleLiveMirror = new Map();           // sidHex -> bool
     // Fix #5: the root is read from the registry (syncRegistryRoot); empty until the first sync.
     this._registry = registry;
     this._registryActionLogRootMirror = Buffer.alloc(32);
+    this._recentRoots = [];   // ultrareview #10: hex roots of the last REGISTRY_ROOT_WINDOW syncs
     this._registryActionLogCountMirror = 0n;
     this._registryActionLogHeadSeqMirror = 0n;
 
     this._settleLog = new Map();
+    this._offchainRemitAccrued = new Map();   // ultrareview #8: laneKey hex -> owed base units
 
     // Multisig approval bundle store (mirror of the multisig_signature_valid
     // witness). Tests call approveMultisig(payloadHash) to authorize an
@@ -246,6 +260,10 @@ export class EBT {
     if (count < this._registryActionLogCountMirror) revert('REGISTRY_ROOT_REGRESSED');
     if (count === this._registryActionLogCountMirror && !bufEq(this._registryActionLogRootMirror, Buffer.alloc(32))
         && !bufEq(root, this._registryActionLogRootMirror)) revert('REGISTRY_ROOT_REGRESSED');
+    if (!bufEq(root, this._registryActionLogRootMirror)) {
+      this._recentRoots.push(toHex(root));
+      if (this._recentRoots.length > REGISTRY_ROOT_WINDOW) this._recentRoots.shift();
+    }
     this._registryActionLogRootMirror = root;
     this._registryActionLogCountMirror = count;
     this._registryActionLogHeadSeqMirror = count === 0n ? 0n : count - 1n;
@@ -272,7 +290,10 @@ export class EBT {
     if (!this.multisigSignatureValid(payload, this._multisigAuthority)) {
       revert('setEscrowAttestor: multisig signature invalid');
     }
+    // Review 2026-11-29 (#2): never an older approved rotation after a newer one.
+    if (!(BigInt(currentTime) > this._escrowAttestorSetAt)) revert('COUNCIL_ACTION_OUT_OF_ORDER');
     this._escrowAttestorPubkey = Buffer.from(newEscrowAttestor);
+    this._escrowAttestorSetAt = BigInt(currentTime);
   }
 
   // ---------------------------- execOwnerOp (mirror) -----------------------
@@ -291,7 +312,7 @@ export class EBT {
   // ---------------------------- mirror-write circuits ----------------------
   mirrorRegisterLane({ entry, laneRecord, proof }) {
     if (Number(entry.kind) !== 1) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = laneActionPayloadHash(1, laneRecord);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const k = laneKey(laneRecord.scheduleId, laneRecord.leviedBy, laneRecord.laneKindByte);
@@ -301,7 +322,7 @@ export class EBT {
   }
   mirrorRetireLane({ entry, laneRecord, proof }) {
     if (Number(entry.kind) !== 7) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = laneActionPayloadHash(7, laneRecord);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const k = laneKey(laneRecord.scheduleId, laneRecord.leviedBy, laneRecord.laneKindByte);
@@ -312,7 +333,7 @@ export class EBT {
   mirrorScheduleLifecycle({ entry, scheduleRecord, proof }) {
     const k = Number(entry.kind);
     if (k !== 0 && k !== 3) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = scheduleActionPayloadHash(k, scheduleRecord);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const isLive = BigInt(scheduleRecord.retiredEpoch) === 0n;
@@ -320,11 +341,13 @@ export class EBT {
   }
   mirrorClassStatutoryTotal({ entry, scheduleId, classPath, split, rateFiatPerKwh, lastUpdatedAt, proof }) {
     if (Number(entry.kind) !== 2) revert('MIRROR_KIND_MISMATCH');
-    verifyEventProof(entry, proof, this._registryActionLogRootMirror);
+    verifyEventProof(entry, proof, new Set(this._recentRoots));
     const recHash = retuneActionPayloadHash(scheduleId, classPath, split, rateFiatPerKwh, lastUpdatedAt);
     if (!bufEq(recHash, entry.payloadHash)) revert('EVENT_PROOF_INVALID');
     const cKey = classKey(scheduleId, classPath);
     this._classStatutoryTotalBpsMirror.set(toHex(cKey), Number(split.statutoryTotalBps));
+    this._classRateMirror.set(toHex(cKey), BigInt(rateFiatPerKwh));
+    this._classMirrorSeq.set(toHex(cKey), BigInt(proof.actionSeq));
   }
 
   // ---------------------------- read helpers -------------------------------
@@ -350,10 +373,8 @@ export class EBT {
   getRegistryActionLogHeadSeq() { return this._registryActionLogHeadSeqMirror; }
 
   // ---------------------------- per-slot settle check ----------------------
-  _settleCheckSlot(m, epoch, headSeq) {
-    if (!(BigInt(m.writeActionSeq) + CAL_MIRROR_STALE_TOLERANCE >= BigInt(headSeq))) {
-      revert('LANE_MIRROR_STALE');
-    }
+  _settleCheckSlot(m, epoch) {
+    // Freshness is exact and per lane (ultrareview #4), checked in settle.
     if (!(BigInt(m.record.retiredEpoch) === 0n || BigInt(m.record.retiredEpoch) > BigInt(epoch))) {
       revert('LANE_RETIRED_AT_EPOCH');
     }
@@ -392,21 +413,23 @@ export class EBT {
     if (!this.producerAttestations.has(toHex(attKey))) revert('PRODUCER_NOT_ATTESTED');
     if (!this.producerAttestations.get(toHex(attKey)).active) revert('OPERATOR_DEFEDERATED');
 
-    // 4. head tracker.
-    const headSeq = this._registryActionLogHeadSeqMirror;
-
-    // 5. SCHEDULE LIVENESS — I-14-B.
-    if (!this._scheduleLiveMirror.has(toHex(scheduleId))) revert('SCHEDULE_NOT_LIVE');
-    if (this._scheduleLiveMirror.get(toHex(scheduleId)) !== true) revert('SCHEDULE_NOT_LIVE');
+    // 4/5. Ultrareview #6(a): the contract takes scheduleId / classPath from
+    // the chip's council binding; this model has no chip registry, so it takes
+    // them as arguments (that binding is tested on the compiled contract,
+    // tests/contract/settle-derived.test.mjs). `epoch` and `fiatValueAtMint`
+    // arguments are IGNORED: the epoch is the registry's, the rate the mirror's.
+    void epoch; void fiatValueAtMint;
 
     // 6. CLASS STATUTORY TOTAL — for I-14-K.
     const cKey = classKey(scheduleId, classPath);
     if (!this._classStatutoryTotalBpsMirror.has(toHex(cKey))) revert('CLASS_NOT_LIVE');
     const statutoryTotalBps = BigInt(this._classStatutoryTotalBpsMirror.get(toHex(cKey)));
 
-    // 7. FIAT SANITY BAND — CAL-2.
-    if (BigInt(fiatValueAtMint) < CAL_2_FIAT_FLOOR) revert('FIAT_VALUE_OUT_OF_BAND');
-    if (BigInt(fiatValueAtMint) > CAL_2_FIAT_CEIL) revert('FIAT_VALUE_OUT_OF_BAND');
+    // 7. RATE from the mirror (ultrareview #6(a)); CAL-2 band.
+    if (!this._classRateMirror.has(toHex(cKey))) revert('CLASS_NOT_LIVE');
+    const rate = this._classRateMirror.get(toHex(cKey));
+    if (rate < CAL_2_FIAT_FLOOR) revert('FIAT_VALUE_OUT_OF_BAND');
+    if (rate > CAL_2_FIAT_CEIL) revert('FIAT_VALUE_OUT_OF_BAND');
 
     // 8. LANE RESOLUTION.
     const keys = [0, 1, 2, 3].map(i => laneKey(scheduleId, leviedBys[i], laneKindBytes[i]));
@@ -416,6 +439,16 @@ export class EBT {
     const zeroBuf = Buffer.alloc(32);
     const pop = ms.map(m => !bufEq(m.record.scheduleId, zeroBuf));
 
+    // 8b. LIVE REGISTRY READ (settleView): epoch, liveness, lane total, last changes.
+    const view = this._registry.settleView(scheduleId, keys, classPath);
+    const liveEpoch = view.epoch;
+    if (!view.scheduleLive) revert('SCHEDULE_NOT_LIVE');
+    // Review 2026-11-29 (C): the class mirror is at the class's last retune.
+    if ((this._classMirrorSeq.get(toHex(cKey)) ?? -1n) !== BigInt(view.classSeq)) revert('CLASS_MIRROR_STALE');
+    for (let i = 0; i < 4; i++) {
+      if (pop[i] && BigInt(ms[i].writeActionSeq) !== BigInt(view.seqs[i])) revert('LANE_MIRROR_STALE');
+    }
+
     // 9. DEDUP — I-14-J.
     for (let i = 0; i < 4; i++) {
       for (let j = i + 1; j < 4; j++) {
@@ -424,7 +457,7 @@ export class EBT {
     }
 
     // 10. PER-SLOT FRESHNESS + LIVENESS + REMIT GUARD.
-    for (let i = 0; i < 4; i++) if (pop[i]) this._settleCheckSlot(ms[i], epoch, headSeq);
+    for (let i = 0; i < 4; i++) if (pop[i]) this._settleCheckSlot(ms[i], liveEpoch);
 
     // 11. STATUTORY SUM + OVERFLOW — I-14-K / I-14-I.
     let statutorySum = 0n, populatedCount = 0n;
@@ -433,6 +466,7 @@ export class EBT {
     }
     if (populatedCount === 4n && statutorySum < statutoryTotalBps) revert('SCHEDULE_LANE_OVERFLOW');
     if (statutorySum !== statutoryTotalBps) revert('LANE_SUM_MISMATCH');
+    if (statutorySum !== BigInt(view.laneTotalBps)) revert('LANE_TOTAL_MISMATCH');   // ultrareview #5
 
     // 12. WHOLE-CLASS 10000 — I-14-C.
     const whole = BigInt(operatorMarginBps) + BigInt(opsBps) + BigInt(ldBps)
@@ -461,20 +495,29 @@ export class EBT {
         this._mint(BigInt(laneAmts[i]), ms[i].record.remitAddress);
       }
     }
+    // Ultrareview #8: off-chain-remit lane slices are accrued, not minted, and not in supply.
+    let offchainSum = 0n;
+    for (let i = 0; i < 4; i++) {
+      if (pop[i] && Number(ms[i].record.remittanceMode) !== 1) {
+        const k = toHex(keys[i]);
+        this._offchainRemitAccrued.set(k, (this._offchainRemitAccrued.get(k) ?? 0n) + BigInt(laneAmts[i]));
+        offchainSum += BigInt(laneAmts[i]);
+      }
+    }
     this._pendingOps += BigInt(opsAmt);
     this._pendingDiv += BigInt(divAmt);
     this._pendingDao += BigInt(daoAmt);
 
     // 16. STATE + per-coin tariff-path event.
-    this._totalSupply += BigInt(amount);
+    this._totalSupply += BigInt(amount) - offchainSum;
     this._settledSessions.add(toHex(sessionID));
     const seq = this.settlementCount;
     this._settleLog.set(seq, {
       sessionID: Buffer.from(sessionID),
       scheduleId: Buffer.from(scheduleId),
       classPath: Buffer.from(classPath),
-      epoch: BigInt(epoch),
-      fiatValueAtMint: BigInt(fiatValueAtMint),
+      epoch: BigInt(liveEpoch),
+      fiatValueAtMint: BigInt(rate),
       producerAddr: Buffer.from(producerAddr),
       amount: BigInt(amount),
     });
@@ -517,13 +560,23 @@ export class EBT {
     this._splitClaimCount += 1n;
   }
 
+  // ---------------------------- setKesRedemptionRate -----------------------
+  // Ultrareview #2: council-gated on chain (approval modelled as given here).
+  setKesRedemptionRate({ rate }) {
+    if (BigInt(rate) < CAL_2_FIAT_FLOOR || BigInt(rate) > CAL_2_FIAT_CEIL) revert('KES_RATE_OUT_OF_BAND');
+    this._kesRedemptionRate = BigInt(rate);
+  }
+
   // ---------------------------- redeem -------------------------------------
   redeem({
     amount, redeemer, payoutRef, redemptionKind, tariffPath,
     attestedTrustFloat, attestedOutstandingEbt, attestationEpoch, attestationSig,
     currentTime, now,
   }) {
-    if (BigInt(now ?? currentTime) < BigInt(currentTime)) revert('timestamp cannot be in the future');
+    // `now` = block time (default: currentTime). Ultrareview #3: recent, not just not-future.
+    const blockNow = BigInt(now ?? currentTime);
+    if (blockNow < BigInt(currentTime)) revert('timestamp cannot be in the future');
+    if (blockNow >= BigInt(currentTime) + TIME_SKEW) revert('STALE_TIMESTAMP');
     if (BigInt(amount) <= 0n) revert('Must redeem > 0');
     const rk = Number(redemptionKind);
     if (rk !== REDEMPTION_KES && rk !== REDEMPTION_KWH) revert('bad redemption kind');
@@ -532,7 +585,9 @@ export class EBT {
     if (BigInt(tariffPath.fiatValueAtMint) < CAL_2_FIAT_FLOOR) revert('FIAT_VALUE_OUT_OF_BAND');
     if (BigInt(tariffPath.fiatValueAtMint) > CAL_2_FIAT_CEIL) revert('FIAT_VALUE_OUT_OF_BAND');
 
+    const rate = rk === REDEMPTION_KES ? this._kesRedemptionRate : 0n;
     if (rk === REDEMPTION_KES) {
+      if (!(rate > 0n)) revert('KES_RATE_NOT_SET');
       const attHash = persistentHash([
         pad32(EBT_DOMAIN.ESCROW),
         u64ToBytes32(attestedTrustFloat),
@@ -542,12 +597,23 @@ export class EBT {
       if (!signatureValid(this._escrowAttestorPubkey, attHash, attestationSig)) {
         revert('ESCROW_ATTESTATION_SIG_INVALID');
       }
-      if (!(BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE >= BigInt(currentTime))) {
+      // Ultrareview #3: against block time; redemptions per attestation accumulate.
+      if (BigInt(attestationEpoch) < this._latestEscrowEpoch) revert('ESCROW_ATTESTATION_SUPERSEDED');
+      if (blockNow < BigInt(attestationEpoch)) revert('ESCROW_ATTESTATION_FUTURE');
+      if (!(blockNow < BigInt(attestationEpoch) + CAL_ESCROW_STALE_TOLERANCE)) {
         revert('ESCROW_ATTESTATION_STALE');
       }
-      const kesObligation = BigInt(amount) * BigInt(tariffPath.fiatValueAtMint);
-      const required = BigInt(attestedOutstandingEbt) + kesObligation;
-      if (!(BigInt(attestedTrustFloat) >= required)) revert('SOLVENCY_GUARD_FAILED');
+      // Review 2026-11-29 (#1): the float (KES) covers outstanding EBT x rate.
+      if (!(BigInt(attestedTrustFloat) >= BigInt(attestedOutstandingEbt) * rate)) revert('SOLVENCY_GUARD_FAILED');
+      // Ultrareview 2026-12-01 (#4): one total across epochs; restarts only on a
+      // newer epoch at or after the latest redemption stamp + TIME_SKEW.
+      const ep = BigInt(attestationEpoch);
+      const clean = ep > this._latestEscrowEpoch && ep >= this._escrowLastRedeemAt + TIME_SKEW;
+      const redeemedAfter = (clean ? 0n : this._escrowRedeemedTotal) + BigInt(amount);
+      if (redeemedAfter > BigInt(attestedOutstandingEbt)) revert('ESCROW_OUTSTANDING_EXCEEDED');
+      this._escrowRedeemedTotal = redeemedAfter;
+      this._latestEscrowEpoch = ep;
+      if (BigInt(currentTime) > this._escrowLastRedeemAt) this._escrowLastRedeemAt = BigInt(currentTime);
     }
 
     this._poolBalance -= BigInt(amount);
@@ -564,6 +630,7 @@ export class EBT {
       tpClassPath: Buffer.from(tariffPath.classPath),
       tpEpoch: BigInt(tariffPath.epoch),
       tpFiatValueAtMint: BigInt(tariffPath.fiatValueAtMint),
+      kesRate: rate,
     };
     this._redemptionLog.set(this._redemptionCount, entry);
     this._redemptionCount += 1n;
@@ -572,13 +639,19 @@ export class EBT {
   // ---------------------------- manualReissue ------------------------------
   manualReissue({
     producerKey, producerAddr, amount, reasonCode, evidenceHash,
-    sourceTariffPath, currentTime, now, authoritySig, meterKey,
+    sourceTariffPath, currentTime, executedAt, now, authoritySig, meterKey,
   }) {
     if (BigInt(amount) <= 0n) revert('Must reissue > 0');
     if (BigInt(amount) > 1000000n) revert('Exceeds max reissue per call');
-    if (BigInt(now ?? currentTime) < BigInt(currentTime)) revert('timestamp cannot be in the future');
-    const earliest = this._lastReissueTime + 3600n;
-    if (BigInt(currentTime) < earliest) revert('Reissue cooldown not elapsed');
+    // Ultrareview #3: currentTime = approved proposal time; executedAt (default
+    // currentTime) is recent; the cooldown is in block time (`now`).
+    const exec = BigInt(executedAt ?? currentTime);
+    const blockNow = BigInt(now ?? exec);
+    if (blockNow < BigInt(currentTime)) revert('timestamp cannot be in the future');
+    if (blockNow < exec) revert('timestamp cannot be in the future');
+    if (BigInt(currentTime) <= this._lastReissueApprovedAt) revert('COUNCIL_ACTION_OUT_OF_ORDER');
+    if (blockNow >= exec + TIME_SKEW) revert('STALE_TIMESTAMP');
+    if (blockNow < this._lastReissueTime + TIME_SKEW + 3600n) revert('Reissue cooldown not elapsed');
 
     const msgHash = persistentHash([
       producerKey, u64ToBytes32(amount), u64ToBytes32(this.reissuanceCount),
@@ -597,14 +670,15 @@ export class EBT {
       amount: BigInt(amount),
       reasonCode: Number(reasonCode),
       evidenceHash: Buffer.from(evidenceHash),
-      reissuedAt: BigInt(currentTime),
+      reissuedAt: exec,
       tpScheduleId: Buffer.from(sourceTariffPath.scheduleId),
       tpClassPath: Buffer.from(sourceTariffPath.classPath),
       tpEpoch: BigInt(sourceTariffPath.epoch),
       tpFiatValueAtMint: BigInt(sourceTariffPath.fiatValueAtMint),
     });
     this.reissuanceCount += 1n;
-    this._lastReissueTime = BigInt(currentTime);
+    this._lastReissueTime = exec;
+    this._lastReissueApprovedAt = BigInt(currentTime);
   }
 }
 
@@ -856,12 +930,10 @@ export function buildScenario(opts = {}) {
   // tests (T07) override it so lane sum != class total -> LANE_SUM_MISMATCH.
   const classStatutoryTotalBps = opts.classStatutoryTotalBps ?? laneBpsSum;
 
-  // Registry event stream (schedule, retune=class-total, advance, then lanes).
+  // Registry event stream (schedule, advance, lanes, advance, then the class
+  // retune: since the 2026-11-29 review retuneClass requires the statutory
+  // total to equal the schedule's LIVE lanes, so the lanes go live first).
   const { scheduleId, refRate } = doRegisterSchedule(fx, { effectiveEpoch: 1n, currentTime: 1_000_000n });
-  doRetuneClass(fx, {
-    scheduleId, classPath, split: statutorySplit(classStatutoryTotalBps),
-    rate: refRate, nonceIn: 1n, currentTime: 1_000_100n,
-  });
   doAdvanceEpoch(fx, 1_500_000n, refRate);   // currentEpoch -> 1
   let t = 1_500_100n;
   for (const l of lanes) {
@@ -872,8 +944,23 @@ export function buildScenario(opts = {}) {
     });
     t += 100n;
   }
+  // Ultrareview #7: settle uses the registry's live epoch, so the registry is
+  // advanced to the scenario's settle epoch (default 2: the lanes are live).
+  const settleEpoch = opts.epoch ?? 2n;
+  while (fx.registry._currentEpoch < settleEpoch) { doAdvanceEpoch(fx, t, refRate); t += 100n; }
+  const liveBps = Number(fx.registry.foldedLaneTotals(scheduleId).liveBps);
+  doRetuneClass(fx, {
+    scheduleId, classPath, split: statutorySplit(liveBps),
+    rate: refRate, nonceIn: 1n, currentTime: t,
+  });
 
   warmMirror(ebt, fx);
+  // A class total other than the live lanes cannot come from a retune any more;
+  // negative tests (T07) inject a stale class mirror into EBT directly, as if
+  // the class had not been re-mirrored after a lane change.
+  if (classStatutoryTotalBps !== liveBps) {
+    ebt._classStatutoryTotalBpsMirror.set(toHex(classKey(scheduleId, classPath)), Number(classStatutoryTotalBps));
+  }
 
   if (opts.attest !== false) {
     ebt.attest({ producerKey, meterKeyHash, currentTime: 900_000n });
