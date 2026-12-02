@@ -4,6 +4,9 @@
 // tr-charter, tr-schedule (the validator key K1 signs at execute), tr-lane
 // (--lane <i>) and tr-advance; after G16, ebt-chip (--chip <file>) and
 // ebt-kes-rate (--rate <n>). prepare refuses an action the chain already has.
+// ebt-kes-rate is refused against an EBT on which KES redemption stays off
+// (council-actions.mjs KES_REDEMPTION_OFF: the 2026-12-02 Preprod EBT) unless
+// --override-kes-redemption-off is passed; prepare, submit and execute all check.
 //
 //   prepare  --action <name> --out <pending.json> [--g16 <params>] [--lane i | --chip <file> | --rate n]   read-only: computes the hash to sign
 //   status   --pending <pending.json>                                    read-only: approvals so far
@@ -30,7 +33,7 @@ import { ROOT, loadModule, liveState } from '../deploy/network.mjs';
 import { checkRingResult, slotsFromLedger, assertSlotsMatchFile } from './council-approval-lib.mjs';
 import { hexToBytes } from '../tangem/ring-signature.mjs';
 import { privateStatePassword } from '../wallet/private-state-password.mjs';
-import { actionOf } from './council-actions.mjs';
+import { actionOf, kesRateGuard } from './council-actions.mjs';
 import { loadG16, trWitnesses, signer } from '../g16/g16-context.mjs';
 
 const hx = (/** @type {Uint8Array} */ b) => Buffer.from(b).toString('hex');
@@ -103,6 +106,8 @@ async function main() {
     const name = String(arg('--action'));
     const action = actionOf(name);
     const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
+    const warn = kesRateGuard(name, rec.ebt, { override: has('--override-kes-redemption-off') });
+    if (warn) console.warn(`${tag} ${warn}`);
     for (const k of action.needs) if (!rec[k] || !rec[`${k}Final`]) throw new Error(`record ${recFile}: ${k} is not deployed and finalized`);
     const out = path.resolve(String(arg('--out') ?? ''));
     if (!arg('--out') || fs.existsSync(out)) throw new Error('--out <new pending.json> is required and must not exist');
@@ -136,6 +141,8 @@ async function main() {
   if (cmd === 'status') return;
 
   if (!dry && !has('--i-have-garretts-go-ahead')) throw new Error('refusing: a Preprod transaction; pass --i-have-garretts-go-ahead');
+  const warn = kesRateGuard(actionKeyOf(p), p.ebt, { override: has('--override-kes-redemption-off') });
+  if (warn) console.warn(`${tag} ${warn}`);
   const claimed = arg('--slot') !== undefined ? Number(arg('--slot')) : undefined;
   let check;
   if (cmd === 'submit') {

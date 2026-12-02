@@ -208,6 +208,37 @@ function laneRecord(/** @type {any} */ trL, /** @type {Uint8Array} */ sid, /** @
   return trL._registeredLanes.member(k) ? trL._registeredLanes.lookup(k) : null;
 }
 
+/**
+ * Fields of a registered lane that differ from the params' lane: every
+ * parameter the registry stores (its key, schedule/leviedBy/kind, matched it).
+ * @returns {string[]} "field: chain X, params Y" for each difference
+ */
+function laneDiffs(/** @type {any} */ r, /** @type {any} */ l) {
+  /** @type {string[]} */
+  const out = [];
+  for (const f of ['bpsShare', 'basis', 'remittanceMode']) if (BigInt(r[f]) !== BigInt(l[f])) out.push(`${f}: chain ${r[f]}, params ${l[f]}`);
+  for (const f of ['remitAddress', 'applicabilityHash', 'statuteRefHash']) if (!eq(r[f], l[f])) out.push(`${f}: chain ${hex(r[f])}, params ${hex(l[f])}`);
+  return out;
+}
+
+/** Refuses a registered lane whose fields differ from g.lanes[i] (G16 never reads it as done). */
+function assertLaneMatches(/** @type {any} */ r, /** @type {any} */ l, /** @type {number} */ i) {
+  const d = laneDiffs(r, l);
+  if (d.length) throw new Error(`REFUSED: PARAMS_MISMATCH: lane ${i} is registered with other fields than the params (${d.join('; ')}): `
+    + 'retire it or correct the params; G16 does not treat it as done');
+}
+
+/** Refuses an active schedule for the params' node whose fields differ from the params. */
+function assertScheduleMatches(/** @type {any} */ trP, /** @type {any} */ rec, /** @type {G16} */ g) {
+  const s = g.schedule, d = [];
+  if (!eq(rec.scheduleHash, s.scheduleHash)) d.push(`scheduleHash: chain ${hex(rec.scheduleHash)}, params ${hex(s.scheduleHash)}`);
+  const opId = trP.operatorKeyId(s.operatorPk);
+  if (!eq(rec.operatorPubkey, opId)) d.push(`operator key id: chain ${hex(rec.operatorPubkey)}, params ${hex(opId)}`);
+  if (BigInt(rec.refRateFiatPerKwh) !== g.refRate) d.push(`refRate: chain ${rec.refRateFiatPerKwh}, params ${g.refRate}`);
+  if (d.length) throw new Error(`REFUSED: PARAMS_MISMATCH: schedule for node ${hex(s.nodeId).slice(0, 12)}… is registered with other fields than the params (${d.join('; ')}): `
+    + 'retire it or correct the params; G16 does not treat it as done');
+}
+
 // ---------------------------------------------------------------------------
 // Plans. Each takes ledger snapshots and returns { circuit, args } (+ the
 // action hash for council steps), or { done: reason } when the chain already
@@ -232,6 +263,7 @@ export function planCharter(/** @type {Uint8Array} */ tr, /** @type {any} */ trL
 export function planSchedule(/** @type {any} */ trP, /** @type {Uint8Array} */ tr, /** @type {any} */ trL, /** @type {G16} */ g, /** @type {bigint} */ t) {
   if (!eq(trL._governanceRoot, g.charterRoot)) throw new Error('REFUSED: install the charter root first (step charter)');
   const s = g.schedule;
+  if (trL._activeScheduleByNode.member(s.nodeId)) assertScheduleMatches(trP, trL._registeredSchedules.lookup(trL._activeScheduleByNode.lookup(s.nodeId)), g);
   if (trL._activeScheduleByNode.member(s.nodeId)) return { done: `node ${hex(s.nodeId).slice(0, 12)}… has schedule ${hex(trL._activeScheduleByNode.lookup(s.nodeId)).slice(0, 12)}…` };
   const cur = BigInt(trL._currentEpoch), eff = cur + 1n;
   const opId = trP.operatorKeyId(s.operatorPk);
@@ -249,6 +281,7 @@ export function planLane(/** @type {Uint8Array} */ tr, /** @type {any} */ trL, /
   const base = g.lanes[i];
   if (!base) throw new Error(`no lane ${i} in the params (have ${g.lanes.length})`);
   const r = laneRecord(trL, sid, base);
+  if (r && BigInt(r.retiredEpoch) === 0n) assertLaneMatches(r, base, i);
   if (r && BigInt(r.retiredEpoch) === 0n) return { done: `lane ${i} is registered (effective epoch ${r.effectiveEpoch})` };
   const cur = BigInt(trL._currentEpoch), eff = BigInt(rec.effectiveEpoch);
   if (cur >= eff) {
@@ -273,6 +306,7 @@ export function planAdvance(/** @type {Uint8Array} */ tr, /** @type {any} */ trL
   g.lanes.forEach((l, i) => {
     const r = laneRecord(trL, sid, l);
     if (!r || BigInt(r.retiredEpoch) !== 0n) throw new Error(`REFUSED: lane ${i} is not registered (step lanes)`);
+    assertLaneMatches(r, l, i);
     if (BigInt(r.effectiveEpoch) !== eff) throw new Error(`REFUSED: lane ${i} is effective at epoch ${r.effectiveEpoch}, the schedule at ${eff}`);
   });
   if (cur + 1n !== eff) throw new Error(`REFUSED: the registry is at epoch ${cur}; the schedule is effective at ${eff}, not the next epoch`);
@@ -439,7 +473,8 @@ export function g16Rows(/** @type {PlanCtx} */ c) {
       if (p.done) state = `done: ${p.done}`;
       else { state = next ? `pending${p.todo ? ` (${p.todo})` : ''}` : `NEXT${p.todo ? ` (${p.todo})` : ''}`; next = true; }
     } catch (e) {
-      state = `waiting: ${String(/** @type {any} */ (e)?.message ?? e).replace(/^REFUSED: /, '')}`;
+      const msg = String(/** @type {any} */ (e)?.message ?? e).replace(/^REFUSED: /, '');
+      state = msg.startsWith('PARAMS_MISMATCH: ') ? `MISMATCH: ${msg.slice('PARAMS_MISMATCH: '.length)}` : `waiting: ${msg}`;
     }
     return { id: s.id, what: s.what, who: s.who, how: h.how, state };
   });

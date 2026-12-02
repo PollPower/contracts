@@ -59,3 +59,14 @@ test('CA-4: on-chain slots come from the ledger (count-limited) and must equal t
   assert.throws(() => assertSlotsMatchFile(s, swapped), /slot 0 on chain differs from the council file/);
   assert.throws(() => assertSlotsMatchFile(s.slice(0, 2), swapped), /3 slots/);
 });
+
+test('KR-1 (negative): ebt-kes-rate is refused against the 2026-12-02 Preprod EBT (KES redemption stays off) unless overridden', async () => {
+  const { kesRateGuard, KES_REDEMPTION_OFF } = await import('../council/council-actions.mjs');
+  const ebt = 'eebfc9dc864989a05d8b8ac06ab9e613e33065e0c76e34a568faf34396b01347';
+  assert.ok(KES_REDEMPTION_OFF[ebt], 'the deployed EBT is listed');
+  for (const a of [ebt, ebt.toUpperCase(), `0x${ebt}`]) assert.throws(() => kesRateGuard('ebt-kes-rate', a), /REFUSED: KES_REDEMPTION_OFF.*--override-kes-redemption-off/);
+  assert.match(kesRateGuard('ebt-kes-rate', ebt, { override: true }), /WARNING.*KES redemption.*off/);
+  // Other actions on that EBT, and the KES rate on any other EBT (devnet dry runs, the next deployment), are unaffected.
+  assert.equal(kesRateGuard('ebt-chip', ebt), null);
+  assert.equal(kesRateGuard('ebt-kes-rate', 'ab'.repeat(32)), null);
+});

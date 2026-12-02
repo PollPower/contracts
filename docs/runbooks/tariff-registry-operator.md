@@ -1,5 +1,15 @@
 # TariffRegistry operator runbook
 
+> **Hard rule (Garrett 2026-12-02): KES redemption stays OFF on the 2026-12-02 Preprod
+> suite. Do not set the EBT KES rate (`council-approve --action ebt-kes-rate`) on EBT
+> `eebfc9dc...1347`.** Why: ebt-v8 as deployed lets any EBT holder halt every KES redemption by redeeming 1 base unit about
+> once an hour: each redeem moves `_escrowLastRedeemAt`, so no snapshot is ever `TIME_SKEW` past it,
+> `_escrowRedeemedTotal` never restarts, and once it reaches the attested outstanding every KES
+> redeem fails `ESCROW_OUTSTANDING_EXCEEDED`. Without a rate, KES redeem fails `KES_RATE_NOT_SET`,
+> so the path stays closed. kWh redemption is unaffected.
+> `council-approve` refuses it (`KES_REDEMPTION_OFF`) unless `--override-kes-redemption-off`
+> is passed, which needs Garrett's explicit go-ahead. Details: `docs/runbooks/g16-setup.md`.
+
 Council-gated registry changes (lanes, epochs). Design: `tariff-registry/V1.1-DESIGN.md` §2.4a.
 
 ## Setting up a schedule: lanes live before the first retune
@@ -60,3 +70,8 @@ an approval whose `currentTime` (the proposal time) is not after the last one
 applied to the same setting or lane (`COUNCIL_ACTION_OUT_OF_ORDER`). Execute
 approved actions oldest first; once a newer one has run, an older approved
 one can never run and needs a fresh proposal.
+
+EBT `manualReissue` works the same way (`_lastReissueApprovedAt`): execute
+reissue approvals in proposal order, and two approved in the same second
+collide (the second is refused and needs a fresh approval). An approved
+reissue does not expire until a newer one runs (`docs/STATUS.md`).

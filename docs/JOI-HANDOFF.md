@@ -181,6 +181,14 @@ installed in the ceremony deploy.
 
 ## Escrow attestor
 
+> **KES redemption is OFF on the 2026-12-02 Preprod suite (Garrett 2026-12-02).**
+> The KES rate is never set on EBT `eebfc9dc...1347`, so every KES redeem fails
+> `KES_RATE_NOT_SET`; only kWh redemption is open. Reason: a 1-base-unit KES
+> redeem about once an hour keeps the escrow running total from restarting,
+> which halts all KES redemptions. The fix (the attestor signs the redemption
+> count/total its snapshot includes) is in the next deployment
+> (`docs/STATUS.md`). Apps should not offer KES redemption on this suite.
+
 The signed message is unchanged:
 `escrowMessage(self, trustFloat, outstandingEbt, attestationEpoch)`.
 What the fields must mean, and what redeem checks:
