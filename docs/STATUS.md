@@ -3,7 +3,17 @@
 Branch `wi16-ledger9`. Updated at the end of each task.
 Last update: 2026-11-24 (night JST), pre-devnet questions answered (design doc "Settle / reissue Q&A"): on-chain chip registry (council-gated) + chip-nonce replay set; reissue token hashed with expiry; devnet chip guard. Next: step 4 item 4, devnet scripts + LD v3 relayer.
 
-## Preprod deploy (2026-11-26)
+## Preprod redeploy (2026-12-02)
+
+The 2026-11-26 suite below is **superseded**: after the internal review (ultrareview fixes on
+`fix/ultrareview-ledger9`), the ceremony deployed and finalized a new suite from `f3e716b`
+(builds matched devnet pass `2026-12-01T10-51-34-541Z`): Multisig v8 `8dd65bbb...0fbc`,
+TariffRegistry v1 `fcdf80e7...e694`, EBT v8 `eebfc9dc...1347`, Living Dividend v3
+`976d566a...639e` (full addresses in DEPLOYMENTS.md). All four `checkFinalized`; deploy weights
+50.1%, 50.2%, 43.7%, 47.4% of one block. Living Dividend bound by council action (EBT op 0,
+2 of 3 ring approvals, executed and verified read-only). G16 is still to run.
+
+## Preprod deploy (2026-11-26, superseded)
 
 **Deployed and finalized on Midnight Preprod, 05:43-06:03 UTC** (ceremony run by
 Garrett; nothing else deployed): Multisig v8 `4a76f8a6...56d4`, TariffRegistry v1
