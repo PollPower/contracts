@@ -128,6 +128,29 @@ Do these after the new suite is deployed, finalized and verified read-only.
       (`notify-joi.ps1`, category contract, impacts on the API, apps and
       meter-authority-service).
 
+## Before the first real settle (pp-settle-service)
+
+From the pp-settle-service end-to-end run on the devnet, 2026-12-02. The
+results are in
+[`F:\pp-work\e2e\E2E-RESULTS.md`](file:///F:/pp-work/e2e/E2E-RESULTS.md) (off-repo, local to
+Garrett's machine, kept with the run's keys). That run covered service
+commits `55c8c6e` and `39ee015` on `fix/ul9-adapter` against this branch at
+`639eae8`.
+
+- [ ] **Separate wallets for pp-settle-service and the mirror daemon.** In the
+      e2e both used one wallet. A settle retry can itself send a transaction
+      (the adapter's registry gate submits `syncRegistryRoot` when EBT is
+      behind the registry), so the service and the mirror daemon (or a council
+      or G16 tool) can spend from the same wallet at the same time. Give each
+      its own funded wallet with its own DUST.
+- [ ] **Re-run E2E scenario b against the real meter-authority-service.** The
+      e2e used a stub authority with no replay counter, so a resent settle
+      for a settled session showed up only in the stub's log, not as a
+      refusal. Against the real service, resend a settled session and confirm
+      that pp-settle-service answers `already-settled` with no HAT
+      attestation and no countersignature request, so the authority sees
+      nothing (no `replayed_session` refusal, no wrongly held session).
+
 ## Interface changes since the 2026-11-26 deployment
 
 From `03c0763..fix/ultrareview-ledger9`; callers and off-chain mirrors must
